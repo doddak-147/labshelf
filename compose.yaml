@@ -1,0 +1,45 @@
+services:
+  db:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_DB: labshelf
+      POSTGRES_USER: labshelf
+      POSTGRES_PASSWORD: labshelf-local
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "labshelf", "-d", "labshelf"]
+      interval: 4s
+      timeout: 3s
+      retries: 12
+  api:
+    build: ./backend
+    environment:
+      DATABASE_URL: postgresql://labshelf:labshelf-local@db:5432/labshelf
+      DEMO_MODE: "true"
+      COOKIE_SECURE: "false"
+      APP_ORIGIN: http://localhost:3000
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8200:8200"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8200/api/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  web:
+    build:
+      context: ./frontend
+      args:
+        API_ORIGIN: http://api:8200
+    environment:
+      API_ORIGIN: http://api:8200
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3000:3000"
+volumes:
+  pgdata:
