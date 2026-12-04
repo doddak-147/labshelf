@@ -3,7 +3,8 @@
 import { CalendarDays, Clock3, MapPin, X } from 'lucide-react';
 import { FormEvent, ReactNode, useEffect, useRef, useState } from 'react';
 import {
-  ApiError, Equipment, HOUR, Session, User, Role, api, categories, formatDay, formatTime, messageFor, post,
+  ApiError, Equipment, HOUR, Reservation, Session, User, Role, api, categories, formatDay, formatTime,
+  messageFor, parseAccessories, post,
 } from './client';
 
 export function Modal({ title, children, close, wide = false }: {
@@ -67,21 +68,26 @@ export function SignIn({ allowDemo, close, onSuccess }: {
   );
 }
 
-export function BookingDialog({ equipment, initialDate, initialStart, dates, close, onBooked }: {
-  equipment: Equipment; initialDate: string; initialStart?: string; dates: Session['window']; close: () => void;
-  onBooked: (equipment: Equipment, day: string) => void;
+export function BookingDialog({ equipment, initialDate, initialStart, dates, reservation, close, onBooked }: {
+  equipment: Pick<Equipment, 'id' | 'name' | 'code' | 'location'>;
+  initialDate: string; initialStart?: string; dates: Session['window']; reservation?: Reservation;
+  close: () => void; onBooked: (day: string) => void;
 }) {
   const [day, setDay] = useState(initialDate);
   const [starts, setStarts] = useState<string[]>([]);
   const [start, setStart] = useState(initialStart ?? '');
-  const [duration, setDuration] = useState(1);
+  const initialDuration = reservation ? (Date.parse(reservation.ends_at) - Date.parse(reservation.starts_at)) / HOUR : 1;
+  const [duration, setDuration] = useState(initialDuration);
   const [loadedDay, setLoadedDay] = useState('');
   const [version, setVersion] = useState(0);
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
+  const [uncertain, setUncertain] = useState(false);
+  const requestKey = useRef<string | null>(null);
+  const resource = reservation ? '/reservations/' + reservation.id : '/equipment/' + equipment.id;
   useEffect(() => {
     const controller = new AbortController();
-    api<{ starts: string[] }>('/equipment/' + equipment.id + '/availability?day=' + day, {
+    api<{ starts: string[] }>(resource + '/availability?day=' + day, {
       signal: controller.signal,
     }).then((data) => {
       setStarts(data.starts);
@@ -94,28 +100,44 @@ export function BookingDialog({ equipment, initialDate, initialStart, dates, clo
       setLoadedDay(day);
     });
     return () => controller.abort();
-  }, [day, equipment.id, version]);
+  }, [day, resource, version]);
 
   const startAt = start ? Date.parse(start) : 0;
   const freeTimes = new Set(starts.map((time) => Date.parse(time)));
   const durations = [1, 2, 3, 4].filter((hours) => start && Array.from(
     { length: hours }, (_, index) => startAt + index * HOUR,
   ).every((time) => freeTimes.has(time)));
+  const selectedHours = durations.includes(duration) ? duration : 1;
+  const unchanged = reservation && startAt === Date.parse(reservation.starts_at) && selectedHours === initialDuration;
   const loading = loadedDay !== day;
+  const frozen = pending || uncertain;
   async function reserve(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!start || !durations.includes(duration) || loading) return;
+    if (pending || loading || !durations.length || unchanged) return;
     setPending(true);
     setError('');
+    const times = { starts_at: start, ends_at: new Date(startAt + selectedHours * HOUR).toISOString() };
     try {
-      await api('/reservations', post({
-        equipment_id: equipment.id, starts_at: start,
-        ends_at: new Date(startAt + duration * HOUR).toISOString(),
-      }));
-      onBooked(equipment, day);
+      if (reservation) {
+        const result = await api<{ id: number }>('/reservations/' + reservation.id + '/schedule', {
+          ...post(times), method: 'PATCH',
+        });
+        if (result?.id !== reservation.id) throw new ApiError('예약 변경 결과를 다시 확인해 주세요.');
+      } else {
+        requestKey.current ??= crypto.randomUUID();
+        const result = await api<{ id: number }>('/reservations', {
+          ...post({ equipment_id: equipment.id, ...times }),
+          headers: { 'Idempotency-Key': requestKey.current },
+        });
+        if (!Number.isInteger(result?.id)) throw new ApiError('예약 결과를 다시 확인해 주세요.');
+      }
+      onBooked(day);
     } catch (problem) {
-      setError(messageFor(problem));
-      if (problem instanceof ApiError && ['slot_conflict', 'equipment_unavailable', 'booking_window'].includes(problem.code ?? '')) {
+      const ambiguous = problem instanceof ApiError && (problem.status === undefined || problem.status >= 500);
+      setUncertain(ambiguous);
+      setError(ambiguous ? '응답을 받지 못했습니다. 선택한 시간의 처리 결과를 다시 확인해 주세요.' : messageFor(problem));
+      if (!ambiguous) requestKey.current = null;
+      if (problem instanceof ApiError && ['slot_conflict', 'equipment_unavailable', 'booking_window', 'awaiting_return'].includes(problem.code ?? '')) {
         setStart('');
         setVersion((count) => count + 1);
         setLoadedDay('');
@@ -125,15 +147,16 @@ export function BookingDialog({ equipment, initialDate, initialStart, dates, clo
     }
   }
   return (
-    <Modal title="장비 예약" close={() => { if (!pending) close(); }}>
+    <Modal title={reservation ? '예약 시간 변경' : '장비 예약'} close={() => { if (!pending) close(); }}>
       <div className="booking-item">
         <span className="code">{equipment.code}</span>
         <h3>{equipment.name}</h3>
         <span><MapPin size={15} /> {equipment.location}</span>
       </div>
       <form className="form-stack" onSubmit={reserve}>
+        {reservation && <p className="muted">기존 시간 {formatDay(reservation.starts_at)} · {formatTime(reservation.starts_at)}–{formatTime(reservation.ends_at)}</p>}
         <label>이용 날짜
-          <input type="date" value={day} min={dates.today} max={dates.last_date} required onChange={(event) => {
+          <input type="date" value={day} min={dates.today} max={dates.last_date} required disabled={frozen} onChange={(event) => {
             if (!event.target.value) return;
             setDay(event.target.value);
             setStart('');
@@ -146,7 +169,7 @@ export function BookingDialog({ equipment, initialDate, initialStart, dates, clo
           {loading && <p className="muted" role="status">예약 가능 시간을 불러오는 중입니다.</p>}
           {!loading && starts.length === 0 && !error && <p className="muted">선택한 날짜에 예약 가능한 시간이 없습니다.</p>}
           {!loading && <div className="slot-grid">{starts.map((time) => (
-            <button type="button" key={time} aria-pressed={start === time} className="slot" disabled={pending} onClick={() => {
+            <button type="button" key={time} aria-pressed={start === time} className="slot" disabled={frozen} onClick={() => {
               setStart(time);
               setDuration(1);
               setError('');
@@ -154,17 +177,17 @@ export function BookingDialog({ equipment, initialDate, initialStart, dates, clo
           ))}</div>}
         </fieldset>
         {start && <label>이용 시간
-          <select value={duration} onChange={(event) => setDuration(Number(event.target.value))}>
+          <select value={selectedHours} disabled={frozen} onChange={(event) => setDuration(Number(event.target.value))}>
             {durations.map((hours) => <option value={hours} key={hours}>{hours}시간</option>)}
           </select>
         </label>}
         {start && <>
-          <p className="booking-summary"><CalendarDays size={17} /> {formatDay(day)} <Clock3 size={17} /> {formatTime(start)}–{formatTime(startAt + duration * HOUR)}</p>
+          <p className="booking-summary"><CalendarDays size={17} /> {formatDay(day)} <Clock3 size={17} /> {formatTime(start)}–{formatTime(startAt + selectedHours * HOUR)}</p>
           <p className="muted">시작 시각부터 20분 이내에 장비를 인수하세요.</p>
         </>}
         {error && <p className="inline-error" role="alert">{error}</p>}
-        <button className="button primary" disabled={pending || loading || !durations.includes(duration)}>
-          {pending ? '예약을 확인하는 중' : '예약 확정'}
+        <button className="button primary" disabled={pending || loading || !durations.length || unchanged}>
+          {pending ? '예약을 확인하는 중' : uncertain ? '예약 결과 다시 확인' : reservation ? '변경 확정' : '예약 확정'}
         </button>
       </form>
     </Modal>
@@ -180,7 +203,9 @@ export function RegisterDialog({ close, onRegistered }: { close: () => void; onR
     setBusy(true);
     setError('');
     try {
-      await api('/equipment', post(Object.fromEntries(form)));
+      await api('/equipment', post({
+        ...Object.fromEntries(form), accessories: parseAccessories(String(form.get('accessories'))),
+      }));
       onRegistered();
     } catch (problem) {
       setError(messageFor(problem));
@@ -196,6 +221,7 @@ export function RegisterDialog({ close, onRegistered }: { close: () => void; onR
         <label>분류<select name="category">{Object.entries(categories).map(([key, label]) => <option value={key} key={key}>{label}</option>)}</select></label>
         <label>구성과 사양<input name="detail" required minLength={2} maxLength={150} /></label>
         <label>장비 인수 장소<input name="location" required minLength={2} maxLength={80} /></label>
+        <label>구성품 (선택)<input name="accessories" placeholder="충전기, 보관 케이스" maxLength={600} /></label>
         <label>장비 상태<select name="state"><option value="ready">예약 가능</option><option value="maintenance">점검 중</option></select></label>
         {error && <p className="inline-error" role="alert">{error}</p>}
         <button className="button primary" disabled={busy}>{busy ? '등록 중' : '장비 등록'}</button>

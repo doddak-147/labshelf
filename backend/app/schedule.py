@@ -5,10 +5,15 @@ KST = ZoneInfo("Asia/Seoul")
 HOUR = timedelta(hours=1)
 HORIZON = timedelta(days=30)
 PICKUP_GRACE = timedelta(minutes=20)
+RETURN_WAIT_WINDOW = HOUR
+
+
+def now_kst():
+    return datetime.now(KST)
 
 
 def today():
-    return datetime.now(KST).date()
+    return now_kst().date()
 
 
 def opening(day: date):
@@ -16,16 +21,10 @@ def opening(day: date):
 
 
 def booking_window():
-    now = datetime.now(KST)
+    now = now_kst()
     day = now.date()
     suggested = day if now <= opening(day) + 8 * HOUR else day + timedelta(days=1)
     return {"today": day, "suggested": suggested, "last_date": day + HORIZON}
-
-
-def starts_for(day: date):
-    now = datetime.now(KST)
-    first = opening(day)
-    return [first + n * HOUR for n in range(9) if first + n * HOUR >= now]
 
 
 def calendar_starts(day: date):
@@ -33,7 +32,7 @@ def calendar_starts(day: date):
 
 
 def valid_window(start: datetime, end: datetime):
-    now = datetime.now(KST)
+    now = now_kst()
     start = start.astimezone(KST)
     end = end.astimezone(KST)
     day = start.date()

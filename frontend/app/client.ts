@@ -19,7 +19,9 @@ export type Equipment = {
   location: string;
   image: 'laptop' | 'tablet' | 'camera' | 'tripod' | 'microphone' | 'projector';
   state: 'ready' | 'maintenance';
+  accessories: string[];
   available_slots: number;
+  awaiting_return_slots: number;
   total_slots: number;
 };
 export type ReservationStatus = 'reserved' | 'checked_out' | 'returned' | 'cancelled' | 'no_show' | 'unfulfilled';
@@ -41,11 +43,18 @@ export type Reservation = {
   pickup_due_at: string;
   blocked_by: BlockReason | null;
 };
+export type Inspection = {
+  condition: 'normal' | 'damaged';
+  expected_accessories: string[];
+  missing_accessories: string[];
+  note: string | null;
+};
 export type ReservationEvent = {
-  action: ReservationStatus | 'reassigned'; occurred_at: string; actor: string; note: string | null;
+  action: ReservationStatus | 'reassigned' | 'rescheduled';
+  occurred_at: string; actor: string; note: string | null; inspection: Inspection | null;
 };
 export type Action = 'cancel' | 'checkout' | 'return';
-export type SlotStatus = 'available' | 'reserved' | 'maintenance' | 'closed';
+export type SlotStatus = 'available' | 'reserved' | 'maintenance' | 'awaiting_return' | 'closed';
 export type CalendarDay = { date: string; slots: { starts_at: string; status: SlotStatus }[] };
 export type AffectedBooking = Pick<Reservation, 'id' | 'borrower' | 'status' | 'starts_at' | 'ends_at'>;
 export type MaintenanceWindow = {
@@ -55,7 +64,7 @@ export type MaintenanceWindow = {
 
 export const statusLabels: Record<ReservationEvent['action'], string> = {
   reserved: '예약 완료', checked_out: '대여 중', returned: '반납 완료', cancelled: '취소됨',
-  no_show: '미수령', unfulfilled: '장비실 사유로 종료', reassigned: '대체 장비 배정',
+  no_show: '미수령', unfulfilled: '장비실 사유로 종료', reassigned: '대체 장비 배정', rescheduled: '예약 시간 변경',
 };
 export const blockLabels: Record<BlockReason, string> = {
   maintenance: '예약 시간과 장비 점검이 겹칩니다.',
@@ -66,7 +75,7 @@ export const actionLabels: Record<Action, string> = {
 };
 
 export class ApiError extends Error {
-  constructor(message: string, public readonly code?: string) {
+  constructor(message: string, public readonly code?: string, public readonly status?: number) {
     super(message);
   }
 }
@@ -88,13 +97,13 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
   }
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const detail = body.detail;
-    if (typeof detail?.message === 'string') throw new ApiError(detail.message, detail.code);
+    const detail = body?.detail;
+    if (typeof detail?.message === 'string') throw new ApiError(detail.message, detail.code, response.status);
     if (Array.isArray(detail)) {
       const message = String(detail[0]?.msg ?? '').replace(/^Value error, /, '');
-      throw new ApiError(/[가-힣]/.test(message) ? message : '입력한 값을 다시 확인하세요.');
+      throw new ApiError(/[가-힣]/.test(message) ? message : '입력한 값을 다시 확인하세요.', undefined, response.status);
     }
-    throw new ApiError('요청을 완료할 수 없습니다. 잠시 후 다시 시도하세요.');
+    throw new ApiError('요청을 완료할 수 없습니다. 잠시 후 다시 시도하세요.', undefined, response.status);
   }
   return body as T;
 }
@@ -102,6 +111,8 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
 export const post = (body?: object): RequestInit => ({
   method: 'POST', ...(body ? { body: JSON.stringify(body) } : {}),
 });
+
+export const parseAccessories = (value: string) => [...new Set(value.split(/[,\n]/).map((part) => part.trim()).filter(Boolean))];
 
 export const messageFor = (error: unknown) => error instanceof ApiError
   ? error.message : '문제가 발생했습니다. 다시 시도하세요.';

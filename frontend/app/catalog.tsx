@@ -60,12 +60,13 @@ export function Catalog({ items, date, window, setDate, book, viewCalendar, erro
           {shown.map((item) => {
             const maintenance = item.state === 'maintenance';
             const available = item.available_slots > 0;
+            const awaiting = item.awaiting_return_slots > 0;
             return (
               <article className="equipment-card" key={item.id}>
                 <div className="card-media">
                   <EquipmentPhoto image={item.image} />
-                  <span className={'status card-status ' + (maintenance ? 'warning' : available ? 'good' : 'neutral')}>
-                    <i />{maintenance ? '점검 중' : available ? '예약 가능' : '예약 마감'}
+                  <span className={'status card-status ' + (maintenance || awaiting ? 'warning' : available ? 'good' : 'neutral')}>
+                    <i />{maintenance ? '점검 중' : awaiting ? '반납 대기' : available ? '예약 가능' : '예약 마감'}
                   </span>
                 </div>
                 <div className="card-body">
@@ -73,7 +74,7 @@ export function Catalog({ items, date, window, setDate, book, viewCalendar, erro
                   <h3>{item.name}</h3><p>{item.detail}</p>
                   <div className="card-location"><MapPin size={15} /> {item.location}</div>
                   <div className="card-footer">
-                    <span>{available ? item.available_slots + '개 시작 시간' : maintenance ? '정비 후 예약 가능' : '가능 시간 없음'}</span>
+                    <span>{available ? item.available_slots + '개 시작 시간' : maintenance ? '정비 후 예약 가능' : awaiting ? '반납 후 예약 가능' : '가능 시간 없음'}</span>
                     <div className="card-actions">
                       <button className="button secondary" onClick={() => viewCalendar(item)} aria-label={item.name + ' 주간 일정'}>주간 일정</button>
                       <button className="button primary" disabled={!available} onClick={() => book(item)} aria-label={item.name + ' 예약하기'}>예약하기</button>

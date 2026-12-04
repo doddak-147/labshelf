@@ -208,7 +208,7 @@ export default function Home() {
           {page === 'catalog' ? <Catalog items={items} date={date} window={info?.window} setDate={(day) => {
             setItems(null); setDate(day);
           }} book={book} viewCalendar={setCalendar} error={problem} retry={retryCatalog} />
-            : me && <Reservations key={me.id + ':' + page} user={me} items={items} updateCatalog={refreshCatalog} notice={setNotice} browse={() => goto('catalog')} />}
+            : me && info && <Reservations key={me.id + ':' + page} user={me} dates={info.window} items={items} updateCatalog={refreshCatalog} notice={setNotice} browse={() => goto('catalog')} />}
         </main>
       </div>
       {signIn && <SignIn allowDemo={info?.demo_enabled ?? false} close={() => {
@@ -216,8 +216,8 @@ export default function Home() {
       }} onSuccess={onSignedIn} />}
       {calendar && info && <CalendarDialog equipment={calendar} initialDay={date} dates={info.window} close={() => setCalendar(null)} choose={book} />}
       {selection && info && <BookingDialog equipment={selection.item} initialDate={selection.day} initialStart={selection.start}
-        dates={info.window} close={() => setSelection(null)} onBooked={(item, day) => {
-        setSelection(null); setDate(day); setNotice(item.name + ' 예약이 확정됐습니다.'); refreshCatalog(); goto('mine');
+        dates={info.window} close={() => setSelection(null)} onBooked={(day) => {
+        setNotice(selection.item.name + ' 예약이 확정됐습니다.'); setSelection(null); setDate(day); refreshCatalog(); goto('mine');
       }} />}
       {resetDialog && <Modal title="데모 초기화" close={() => { if (!roleBusy) setResetDialog(false); }}>
         <p className="muted">이 브라우저에서 새 가상 장비와 예약으로 다시 시작합니다.</p>

@@ -9,7 +9,7 @@ import {
 import { Modal } from './dialogs';
 
 const slotLabels: Record<SlotStatus, string> = {
-  available: '예약 가능', reserved: '예약됨', maintenance: '점검 중', closed: '지난 시간',
+  available: '예약 가능', reserved: '예약됨', maintenance: '점검 중', awaiting_return: '반납 대기', closed: '지난 시간',
 };
 
 export function CalendarDialog({ equipment, initialDay, dates, close, choose }: {

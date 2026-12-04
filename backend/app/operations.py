@@ -1,15 +1,16 @@
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 import logging
 from threading import Event
 
 from .auth import problem
-from .schedule import HOUR, HORIZON, KST, PICKUP_GRACE, calendar_starts, opening, today
+from . import schedule
+from .schedule import HOUR, HORIZON, PICKUP_GRACE, RETURN_WAIT_WINDOW, calendar_starts, opening, today
 
 LOG = logging.getLogger(__name__)
-PUBLIC_ITEM = "id, code, name, category, detail, location, image, state"
+PUBLIC_ITEM = "id, code, name, category, detail, location, image, state, accessories"
 
 
-def release_no_shows(conn, workspace=None, equipment=None, *, limit=200):
+def release_no_shows(conn, workspace=None, equipment=None, *, ignore=None, limit=200):
     result = conn.execute(
         """WITH candidates AS (
                SELECT r.id, r.equipment_id, r.schedule, lower(r.schedule) + %s AS pickup_due
@@ -17,6 +18,7 @@ def release_no_shows(conn, workspace=None, equipment=None, *, limit=200):
                WHERE r.status='reserved' AND lower(r.schedule) <= clock_timestamp() - %s
                  AND (%s::bigint IS NULL OR r.workspace_id=%s)
                  AND (%s::bigint IS NULL OR r.equipment_id=%s)
+                 AND (%s::bigint IS NULL OR r.id<>%s)
                ORDER BY lower(r.schedule), r.id
                LIMIT %s FOR UPDATE SKIP LOCKED
            ), outcome AS (
@@ -40,7 +42,7 @@ def release_no_shows(conn, workspace=None, equipment=None, *, limit=200):
            )
            INSERT INTO reservation_events (reservation_id, action, note)
            SELECT id, status, note FROM changed""",
-        (PICKUP_GRACE, PICKUP_GRACE, workspace, workspace, equipment, equipment, limit),
+        (PICKUP_GRACE, PICKUP_GRACE, workspace, workspace, equipment, equipment, ignore, ignore, limit),
     )
     return result.rowcount
 
@@ -63,7 +65,7 @@ def housekeeping(pool, stop: Event):
 
 def lock_equipment(conn, workspace, *identifiers):
     items = conn.execute(
-        """SELECT id, state, category, name, code FROM equipment WHERE workspace_id=%s AND id=ANY(%s)
+        """SELECT id, state, category, name, code, accessories FROM equipment WHERE workspace_id=%s AND id=ANY(%s)
            ORDER BY id FOR UPDATE""",
         (workspace, sorted(set(identifiers))),
     )
@@ -86,7 +88,21 @@ def active_loan(conn, workspace, equipment):
     ).fetchone() is not None
 
 
-def timetable(conn, workspace, first: date, days=1, equipment=None):
+def overdue_equipment_ids(conn, workspace, equipment, now):
+    rows = conn.execute(
+        """SELECT equipment_id FROM reservations WHERE workspace_id=%s AND equipment_id=ANY(%s)
+           AND status='checked_out' AND upper(schedule)<=%s""",
+        (workspace, equipment, now),
+    )
+    return {row["equipment_id"] for row in rows}
+
+
+def ensure_returned_for_nearby_slot(conn, workspace, equipment, start, now):
+    if start <= now + RETURN_WAIT_WINDOW and overdue_equipment_ids(conn, workspace, [equipment], now):
+        raise problem(409, "awaiting_return", "이전 이용자의 반납을 기다리는 장비입니다.")
+
+
+def timetable(conn, workspace, first: date, days=1, equipment=None, *, ignore=None):
     earliest = today()
     latest = earliest + HORIZON
     if not earliest <= first <= latest:
@@ -100,20 +116,23 @@ def timetable(conn, workspace, first: date, days=1, equipment=None):
     results = {item["id"]: [] for item in items}
     if not items:
         return items, results
-    now = datetime.now(KST)
+    now = schedule.now_kst()
     first_time = opening(first)
     last_time = opening(first + timedelta(days=days - 1)) + 9 * HOUR
+    awaiting_return = (overdue_equipment_ids(conn, workspace, list(results), now)
+                       if first_time <= now + RETURN_WAIT_WINDOW else set())
     blocking = {item["id"]: {"reserved": [], "maintenance": []} for item in items}
     ranges = conn.execute(
         """SELECT equipment_id, lower(schedule) AS start, upper(schedule) AS finish, 'reserved' AS kind
            FROM reservations
            WHERE workspace_id=%s AND equipment_id=ANY(%s) AND schedule && tstzrange(%s,%s,'[)')
+             AND (%s::bigint IS NULL OR id<>%s)
              AND (status='checked_out' OR (status='reserved' AND lower(schedule)>%s))
            UNION ALL
            SELECT equipment_id, lower(schedule), upper(schedule), 'maintenance' FROM maintenance_windows
            WHERE workspace_id=%s AND equipment_id=ANY(%s) AND cancelled_at IS NULL
              AND schedule && tstzrange(%s,%s,'[)')""",
-        (workspace, list(results), first_time, last_time, now - PICKUP_GRACE,
+        (workspace, list(results), first_time, last_time, ignore, ignore, now - PICKUP_GRACE,
          workspace, list(results), first_time, last_time),
     )
     for block in ranges:
@@ -132,6 +151,8 @@ def timetable(conn, workspace, first: date, days=1, equipment=None):
                     status = "maintenance"
                 elif any(start < hour + HOUR and hour < finish for start, finish in blocks["reserved"]):
                     status = "reserved"
+                elif item["id"] in awaiting_return and hour <= now + RETURN_WAIT_WINDOW:
+                    status = "awaiting_return"
                 else:
                     status = "available"
                 slots.append({"starts_at": hour, "status": status})
@@ -139,6 +160,7 @@ def timetable(conn, workspace, first: date, days=1, equipment=None):
         first_slots = results[item["id"]][0]["slots"]
         item["available_slots"] = sum(slot["status"] == "available" for slot in first_slots)
         item["total_slots"] = sum(slot["status"] != "closed" for slot in first_slots)
+        item["awaiting_return_slots"] = sum(slot["status"] == "awaiting_return" for slot in first_slots)
     return items, results
 
 
@@ -205,3 +227,27 @@ def replacement_options(conn, workspace, equipment, category, begin, end):
              ) ORDER BY id""",
         (workspace, equipment, category, begin, end, PICKUP_GRACE, begin, HOUR, begin, end),
     ).fetchall()
+
+
+def inspectable_accessories(conn, reservation, defaults):
+    if reservation["status"] == "checked_out":
+        row = conn.execute(
+            """SELECT i.expected_accessories FROM loan_inspections i
+               JOIN reservation_events e ON e.id=i.event_id
+               WHERE e.reservation_id=%s AND e.action='checked_out' ORDER BY e.id DESC LIMIT 1""",
+            (reservation["id"],),
+        ).fetchone()
+        if row:
+            return row["expected_accessories"]
+    return defaults
+
+
+def reservation_receipt(conn, workspace, account, key):
+    # Identical request keys share a transaction lock even when sent for different equipment.
+    conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                 (f"labshelf-booking:{workspace}:{account}:{key}",))
+    return conn.execute(
+        """SELECT reservation_id, equipment_id, starts_at, ends_at FROM reservation_requests
+           WHERE workspace_id=%s AND account_id=%s AND request_key=%s""",
+        (workspace, account, key),
+    ).fetchone()

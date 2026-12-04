@@ -231,10 +231,20 @@ body:has(dialog[open]) { overflow: hidden; }
 .icon-button:hover { background: var(--mint); }
 .form-stack { display: grid; gap: 12px; }
 .form-stack > label { display: grid; gap: 5px; font-size: 14px; font-weight: 650; }
-.form-stack input, .form-stack select {
+.form-stack input, .form-stack select, .form-stack textarea {
   width: 100%; min-height: 40px; border: 1px solid #d5dfd8; border-radius: 7px; background: var(--paper);
   padding: 6px 9px; color: var(--ink);
 }
+.form-stack textarea { font: inherit; resize: vertical; }
+.checklist, .maintenance-choice {
+  display: grid; gap: 8px; margin: 0; padding: 9px 11px; border: 1px solid var(--line);
+  border-radius: 8px; min-width: 0;
+}
+.checklist legend, .maintenance-choice > label { font-size: 14px; font-weight: 650; }
+.check-control { display: flex; align-items: center; gap: 7px; font-size: 14px; }
+.form-stack .check-control input { width: 17px; min-height: 17px; margin: 0; accent-color: var(--accent); }
+.maintenance-choice > label:not(.check-control) { display: grid; gap: 5px; }
+.form-stack > .dialog-actions { margin-top: 0; }
 .demo-login { background: var(--mint); padding: 12px; border-radius: 9px; margin: 0 0 12px; }
 .demo-login p { margin: 0 0 9px; font-size: 14px; color: var(--accent-deep); }
 .demo-options, .dialog-actions { display: flex; flex-wrap: wrap; gap: 7px; }
@@ -260,8 +270,9 @@ body:has(dialog[open]) { overflow: hidden; }
 .timeline { padding: 0; list-style: none; margin: 0; }
 .timeline li { display: grid; grid-template-columns: 14px 1fr; align-items: center; column-gap: 5px; padding: 8px 0; border-bottom: 1px solid var(--line); }
 .timeline li strong { font-size: 14px; }
-.timeline li span:not(.timeline-dot), .timeline-note { grid-column: 2; color: var(--muted); font-size: 13px; }
+.timeline li span:not(.timeline-dot), .timeline-note, .timeline-checklist { grid-column: 2; color: var(--muted); font-size: 13px; }
 .timeline-note { margin-top: 3px; }
+.timeline-checklist { display: grid; gap: 2px; margin-top: 6px; overflow-wrap: anywhere; }
 .timeline-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
 .tool-description { margin-bottom: 10px; }
 .calendar-head { display: flex; justify-content: space-between; align-items: center; gap: 8px 14px; flex-wrap: wrap; margin-bottom: 12px; }
@@ -282,6 +293,7 @@ body:has(dialog[open]) { overflow: hidden; }
 button.calendar-available:hover { border-color: #6d9c80; background: #dcefe1; }
 .calendar-reserved { background: #eeeff4; color: #505a75; }
 .calendar-maintenance { background: #fff1da; color: var(--warn); }
+.calendar-awaiting_return { background: #ffede6; color: #8c3b26; }
 .calendar-closed { background: var(--surface); color: var(--muted); }
 .maintenance-layout { display: grid; grid-template-columns: minmax(0,1.4fr) minmax(0,1fr); gap: 12px; }
 .maintenance-schedule { display: grid; align-content: start; gap: 8px; }

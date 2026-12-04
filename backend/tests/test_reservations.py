@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from psycopg import connect, sql
 import pytest
 
+from app import schedule
 from app.api import create_app
 from app.auth import password_hash
 from app.operations import release_no_shows
@@ -261,3 +262,160 @@ def test_new_demo_workspaces_isolate_manager_and_can_reset(service):
     finally:
         first.close()
         second.close()
+
+
+@pytest.fixture
+def visitor(service):
+    shared, _ = service
+    client = TestClient(shared.app)
+    try:
+        yield client
+    finally:
+        client.close()
+
+
+def test_overdue_physical_loan_holds_near_term_slots_until_return(visitor, monkeypatch):
+    login(visitor, "student")
+    microphone = equipment(visitor)["MC-001"]["id"]
+    day = today() + timedelta(days=1)
+    now = datetime.combine(day, time(8, 45), KST)
+    monkeypatch.setattr(schedule, "now_kst", lambda: now)
+
+    def slots():
+        response = visitor.get(f"/api/equipment/{microphone}/calendar", params={"day": day.isoformat()})
+        assert response.status_code == 200
+        return response.json()
+
+    calendar = slots()
+    assert calendar["equipment"]["awaiting_return_slots"] == 1
+    assert calendar["days"][0]["slots"][0]["status"] == "awaiting_return"
+    assert calendar["days"][0]["slots"][2]["status"] == "available"
+    assert calendar["days"][1]["slots"][0]["status"] == "available"
+    start = datetime.combine(day, time(9), KST)
+    nearby = {"equipment_id": microphone, "starts_at": start.isoformat(),
+              "ends_at": (start + timedelta(hours=1)).isoformat()}
+    blocked = visitor.post("/api/reservations", json=nearby)
+    assert blocked.status_code == 409 and blocked.json()["detail"]["code"] == "awaiting_return"
+    later = {"equipment_id": microphone, "starts_at": (start + timedelta(hours=2)).isoformat(),
+             "ends_at": (start + timedelta(hours=3)).isoformat()}
+    assert visitor.post("/api/reservations", json=later).status_code == 201
+
+    login(visitor, "manager")
+    overdue = next(row for row in visitor.get("/api/reservations").json()["reservations"]
+                   if row["equipment_id"] == microphone and row["overdue"])
+    assert visitor.post(f"/api/reservations/{overdue['id']}/return").status_code == 200
+    assert slots()["days"][0]["slots"][0]["status"] == "available"
+    login(visitor, "student")
+    assert visitor.post("/api/reservations", json=nearby).status_code == 201
+
+
+def test_reschedule_is_audited_and_a_conflict_keeps_original_slot(service, visitor):
+    login(visitor, "student")
+    laptop = equipment(visitor)["NB-001"]["id"]
+    booked = reservation(laptop, 10)
+    occupied = reservation(laptop, 11)
+    identifier = visitor.post("/api/reservations", json=booked).json()["id"]
+    assert visitor.post("/api/reservations", json=occupied).status_code == 201
+    url = f"/api/reservations/{identifier}"
+    available = visitor.get(url + "/availability", params={"day": booked["starts_at"][:10]})
+    assert available.status_code == 200
+    assert booked["starts_at"] in available.json()["starts"]
+    assert occupied["starts_at"] not in available.json()["starts"]
+    conflict = visitor.patch(url + "/schedule", json=occupied)
+    assert conflict.status_code == 409 and conflict.json()["detail"]["code"] == "slot_conflict"
+    rows = visitor.get("/api/reservations").json()["reservations"]
+    saved = next(row for row in rows if row["id"] == identifier)
+    assert datetime.fromisoformat(saved["starts_at"]) == datetime.fromisoformat(booked["starts_at"])
+    assert [event["action"] for event in visitor.get(url + "/events").json()["events"]] == ["reserved"]
+
+    requested = reservation(laptop, 12, 2)
+    other = TestClient(service[0].app)
+    try:
+        login(other, "student")
+        assert other.patch(url + "/schedule", json=requested).status_code == 404
+    finally:
+        other.close()
+    for _ in range(2):
+        assert visitor.patch(url + "/schedule", json=requested).json() == {"id": identifier, "status": "reserved"}
+    saved = next(row for row in visitor.get("/api/reservations").json()["reservations"] if row["id"] == identifier)
+    assert datetime.fromisoformat(saved["starts_at"]) == datetime.fromisoformat(requested["starts_at"])
+    history = visitor.get(url + "/events").json()["events"]
+    assert [event["action"] for event in history] == ["reserved", "rescheduled"]
+    assert "10:00–11:00" in history[-1]["note"] and "12:00–14:00" in history[-1]["note"]
+    assert visitor.post("/api/reservations", json=booked).status_code == 201
+
+
+def test_concurrent_retries_replay_one_receipt_even_after_the_requested_start(service, visitor, monkeypatch):
+    login(visitor, "student")
+    laptop = equipment(visitor)["NB-001"]["id"]
+    payload = reservation(laptop)
+    key = str(uuid4())
+    headers = {"Idempotency-Key": key}
+    simultaneous = Barrier(8)
+
+    def submit(_):
+        simultaneous.wait(timeout=10)
+        return visitor.post("/api/reservations", json=payload, headers=headers)
+
+    with ThreadPoolExecutor(max_workers=8) as workers:
+        responses = list(workers.map(submit, range(8)))
+    assert all(response.status_code == 201 for response in responses)
+    assert sum(response.headers.get("Idempotency-Replayed") == "true" for response in responses) == 7
+    identifier = responses[0].json()["id"]
+    assert {response.json()["id"] for response in responses} == {identifier}
+
+    changed = visitor.post("/api/reservations", json=reservation(laptop, 11), headers=headers)
+    assert changed.status_code == 409 and changed.json()["detail"]["code"] == "idempotency_mismatch"
+    assert visitor.patch(f"/api/reservations/{identifier}/schedule", json=reservation(laptop, 11)).status_code == 200
+    monkeypatch.setattr(schedule, "now_kst", lambda: datetime.fromisoformat(payload["ends_at"]))
+    replay = visitor.post("/api/reservations", json=payload, headers=headers)
+    assert replay.status_code == 201 and replay.json() == {"id": identifier, "status": "reserved"}
+    assert replay.headers["Idempotency-Replayed"] == "true"
+    assert visitor.post("/api/reservations", json=payload).status_code == 422
+    with connect(os.environ["TEST_DATABASE_URL"], options=service[1]) as conn:
+        assert conn.execute("SELECT id FROM reservations WHERE equipment_id=%s", (laptop,)).fetchall() == [(identifier,)]
+        assert conn.execute("SELECT reservation_id FROM reservation_requests WHERE request_key=%s", (key,)).fetchall() == [(identifier,)]
+        assert conn.execute("SELECT action FROM reservation_events WHERE reservation_id=%s ORDER BY id",
+                            (identifier,)).fetchall() == [("reserved",), ("rescheduled",)]
+
+
+def test_inspections_keep_checkout_snapshot_create_maintenance_and_hide_staff_notes(visitor):
+    login(visitor, "manager")
+    row = next(row for row in visitor.get("/api/reservations").json()["reservations"] if row["can_checkout"])
+    url = f"/api/reservations/{row['id']}"
+    supply_url = f"/api/equipment/{row['equipment_id']}"
+    expected = visitor.get(url + "/inspection").json()["expected_accessories"]
+    assert expected
+    checkout = {"condition": "normal", "expected_accessories": expected, "note": "인수 담당자 메모"}
+    assert visitor.post(url + "/checkout", json=checkout).json()["status"] == "checked_out"
+    assert visitor.patch(supply_url + "/accessories", json={"accessories": ["새 구성품"]}).status_code == 200
+    assert visitor.get(url + "/inspection").json()["expected_accessories"] == expected
+    invalid = visitor.post(url + "/return", json={**checkout, "expected_accessories": ["새 구성품"]})
+    assert invalid.status_code == 409 and invalid.json()["detail"]["code"] == "inspection_changed"
+    assert visitor.get(url + "/events").json()["events"][-1]["action"] == "checked_out"
+
+    now = schedule.now_kst()
+    existing = visitor.post(supply_url + "/maintenance", json={
+        "starts_at": (now + timedelta(hours=1)).isoformat(),
+        "ends_at": (now + timedelta(hours=3)).isoformat(), "reason": "예정된 점검",
+    })
+    assert existing.status_code == 201
+    damaged = {"condition": "damaged", "expected_accessories": expected,
+               "missing_accessories": expected[:1], "note": "반납 담당자 메모"}
+    overlap = visitor.post(url + "/return", json={**damaged, "maintenance_until": (now + timedelta(hours=2)).isoformat()})
+    assert overlap.status_code == 409 and overlap.json()["detail"]["code"] == "maintenance_overlap"
+    assert visitor.get(url + "/events").json()["events"][-1]["action"] == "checked_out"
+    returned = visitor.post(url + "/return", json={
+        **damaged, "maintenance_until": (now + timedelta(minutes=30)).isoformat(),
+    })
+    assert returned.status_code == 200 and returned.json()["status"] == "returned"
+    assert returned.json()["affected_count"] == 0
+    windows = visitor.get(supply_url + "/maintenance").json()["windows"]
+    assert next(window for window in windows if window["id"] == returned.json()["maintenance_id"])["reason"] == "반납 점검 · 파손 및 구성품 누락"
+    inspection = visitor.get(url + "/events").json()["events"][-1]["inspection"]
+    assert inspection == damaged
+
+    login(visitor, "student")
+    assert visitor.get(url + "/inspection").status_code == 403
+    visible = visitor.get(url + "/events").json()["events"][-1]["inspection"]
+    assert visible == {**damaged, "note": None}

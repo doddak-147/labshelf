@@ -47,12 +47,77 @@ test('reassigns an overdue pickup then checks out and returns its substitute', a
   await page.getByRole('button', { name: '전체', exact: true }).click();
   const assigned = page.getByRole('article', { name: '카메라 삼각대 예약' });
   await assigned.getByRole('button', { name: '인수 처리' }).click();
-  await page.getByRole('dialog', { name: '인수 처리' }).getByRole('button', { name: '인수 처리' }).click();
+  const checkout = page.getByRole('dialog', { name: '인수 처리' });
+  await expect(checkout.getByRole('checkbox', { name: '퀵 릴리즈 플레이트' })).toBeEnabled();
+  await checkout.getByRole('button', { name: '인수 처리' }).click();
   await assigned.getByRole('button', { name: '반납 처리' }).click();
-  await page.getByRole('dialog', { name: '반납 처리' }).getByRole('button', { name: '반납 처리' }).click();
+  const returned = page.getByRole('dialog', { name: '반납 처리' });
+  await returned.getByRole('checkbox', { name: '퀵 릴리즈 플레이트' }).check();
+  await returned.getByLabel('장비 상태').selectOption('damaged');
+  await returned.getByLabel('관리자 메모 (선택)').fill('플레이트 분실과 다리 파손 확인');
+  await returned.getByRole('checkbox', { name: '반납 후 바로 점검 등록' }).check();
+  await returned.getByRole('button', { name: '반납 처리' }).click();
   await expect(assigned.getByText('반납 완료', { exact: true })).toBeVisible();
+  await expect(page.getByText('점검 등록, 영향받는 예약 0건')).toBeVisible();
   await assigned.getByRole('button', { name: '이력' }).click();
-  await expect(page.getByRole('dialog', { name: '예약 처리 이력' }).getByText('대체 장비 배정')).toBeVisible();
+  const history = page.getByRole('dialog', { name: '예약 처리 이력' });
+  await expect(history.getByText('대체 장비 배정')).toBeVisible();
+  await expect(history.getByText('누락 퀵 릴리즈 플레이트')).toBeVisible();
+  await expect(history.getByText('플레이트 분실과 다리 파손 확인')).toBeVisible();
+});
+
+test('moves a booking to a new time under the same ID and shows the audit history', async ({ page }) => {
+  const created = page.waitForResponse((response) =>
+    response.url().endsWith('/api/reservations') && response.request().method() === 'POST' && response.status() === 201,
+  );
+  const row = await reserveLaptop(page);
+  const receipt = await (await created).json();
+  await row.getByRole('button', { name: '시간 변경' }).click();
+  const change = page.getByRole('dialog', { name: '예약 시간 변경' });
+  const oldDay = await change.getByLabel('이용 날짜').inputValue();
+  const later = new Date(Date.parse(oldDay + 'T12:00:00+09:00') + 86_400_000).toISOString().slice(0, 10);
+  await change.getByLabel('이용 날짜').fill(later);
+  await change.getByRole('button', { name: '09:00', exact: true }).click();
+  const updated = page.waitForResponse((response) =>
+    response.url().endsWith('/api/reservations/' + receipt.id + '/schedule') && response.request().method() === 'PATCH',
+  );
+  await change.getByRole('button', { name: '변경 확정' }).click();
+  expect(await (await updated).json()).toEqual({ id: receipt.id, status: 'reserved' });
+  await expect(page.getByText('예약 시간을 변경했습니다.')).toBeVisible();
+  await expect(row.getByText('09:00–10:00')).toBeVisible();
+  await row.getByRole('button', { name: '이력' }).click();
+  await expect(page.getByRole('dialog', { name: '예약 처리 이력' }).getByText('예약 시간 변경')).toBeVisible();
+});
+
+test('recovers the same booking when the committed response is lost', async ({ page }) => {
+  const keys: string[] = [];
+  const ids: number[] = [];
+  await page.route('**/api/reservations', async (route) => {
+    if (route.request().method() !== 'POST') {
+      await route.continue();
+      return;
+    }
+    keys.push(route.request().headers()['idempotency-key']);
+    const response = await route.fetch();
+    expect(response.status()).toBe(201);
+    ids.push((await response.json()).id);
+    if (ids.length === 1) await route.abort('failed');
+    else await route.fulfill({ response });
+  });
+  await openCatalogue(page);
+  await page.getByRole('button', { name: laptop + ' 예약하기' }).click();
+  await page.getByRole('button', { name: '학생으로 체험' }).click();
+  const booking = page.getByRole('dialog', { name: '장비 예약' });
+  await booking.locator('.slot').first().click();
+  await booking.getByRole('button', { name: '예약 확정' }).click();
+  await expect(booking.getByRole('alert')).toContainText('응답을 받지 못했습니다.');
+  await booking.getByRole('button', { name: '예약 결과 다시 확인' }).click();
+  const row = page.getByRole('article', { name: laptop + ' 예약' });
+  await expect(row).toHaveCount(1);
+  expect(keys).toEqual([expect.any(String), keys[0]]);
+  expect(ids).toEqual([expect.any(Number), ids[0]]);
+  await row.getByRole('button', { name: '이력' }).click();
+  await expect(page.getByRole('dialog', { name: '예약 처리 이력' }).locator('.timeline li')).toHaveCount(1);
 });
 
 test('keeps demo changes private across browsers and resets only the current workspace', async ({ page, browser, baseURL }) => {

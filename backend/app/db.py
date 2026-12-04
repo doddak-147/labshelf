@@ -18,6 +18,14 @@ DEMO_EQUIPMENT = (
     ("MC-001", "무선 마이크 세트", "accessory", "송신기 2개 · 수신기 · 보관 케이스", "공학관 2층 장비실", "microphone", "ready"),
     ("PJ-001", "휴대용 빔프로젝터", "accessory", "HDMI 연결 · 전원 어댑터 포함", "공학관 2층 장비실", "projector", "maintenance"),
 )
+DEMO_ACCESSORIES = {
+    "NB-001": ["USB-C 충전기"],
+    "TB-001": ["펜슬", "충전기"],
+    "CM-001": ["표준 줌렌즈", "배터리", "SD 카드"],
+    "TR-001": ["퀵 릴리즈 플레이트"],
+    "MC-001": ["송신기 2개", "수신기", "보관 케이스"],
+    "PJ-001": ["전원 어댑터", "HDMI 케이블"],
+}
 
 
 def new_pool(dsn: str, **kwargs):
@@ -28,7 +36,9 @@ def initialize(conn):
     # Serialize migrations and seeding if several API instances start together.
     conn.execute("SELECT pg_advisory_xact_lock(3478194061503)")
     conn.execute("CREATE TABLE IF NOT EXISTS applied_changes (name text PRIMARY KEY)")
-    for key, filename in (("schema-1", "schema.sql"), ("schema-2", "operations.sql")):
+    migrations = (("schema-1", "schema.sql"), ("schema-2", "operations.sql"),
+                  ("schema-3", "lending_controls.sql"))
+    for key, filename in migrations:
         if conn.execute("SELECT 1 FROM applied_changes WHERE name=%s", (key,)).fetchone() is None:
             conn.execute(Path(__file__).with_name(filename).read_text(encoding="utf-8"), prepare=False)
             conn.execute("INSERT INTO applied_changes VALUES (%s)", (key,))
@@ -41,9 +51,9 @@ def seed_demo(conn, workspace):
             [(workspace, *account) for account in DEMO_ACCOUNTS],
         )
         cur.executemany(
-            """INSERT INTO equipment (workspace_id, code, name, category, detail, location, image, state)
-               VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
-            [(workspace, *item) for item in DEMO_EQUIPMENT],
+            """INSERT INTO equipment (workspace_id, code, name, category, detail, location, image, state, accessories)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+            [(workspace, *item, DEMO_ACCESSORIES[item[0]]) for item in DEMO_EQUIPMENT],
         )
     users = {
         row["role"]: row["id"]
@@ -70,7 +80,8 @@ def seed_demo(conn, workspace):
 
 
 def add_event(conn, reservation_id: int, actor_id: int | None, action: str, note=None):
-    conn.execute(
-        "INSERT INTO reservation_events (reservation_id, actor_id, action, note) VALUES (%s,%s,%s,%s)",
+    return conn.execute(
+        """INSERT INTO reservation_events (reservation_id, actor_id, action, note) VALUES (%s,%s,%s,%s)
+           RETURNING id""",
         (reservation_id, actor_id, action, note),
-    )
+    ).fetchone()["id"]
