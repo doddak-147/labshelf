@@ -4,6 +4,7 @@ from zoneinfo import ZoneInfo
 KST = ZoneInfo("Asia/Seoul")
 HOUR = timedelta(hours=1)
 HORIZON = timedelta(days=30)
+PICKUP_GRACE = timedelta(minutes=20)
 
 
 def today():
@@ -25,6 +26,10 @@ def starts_for(day: date):
     now = datetime.now(KST)
     first = opening(day)
     return [first + n * HOUR for n in range(9) if first + n * HOUR >= now]
+
+
+def calendar_starts(day: date):
+    return [opening(day) + n * HOUR for n in range(9)]
 
 
 def valid_window(start: datetime, end: datetime):

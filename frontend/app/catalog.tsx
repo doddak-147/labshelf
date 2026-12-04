@@ -13,9 +13,9 @@ export function EquipmentPhoto({ image }: { image: Equipment['image'] }) {
   return <div className={'photo photo-' + image} aria-hidden="true"><span className="sprite" /></div>;
 }
 
-export function Catalog({ items, date, window, setDate, book, error, retry }: {
+export function Catalog({ items, date, window, setDate, book, viewCalendar, error, retry }: {
   items: Equipment[] | null; date: string; window: Session['window'] | undefined;
-  setDate: (date: string) => void; book: (equipment: Equipment) => void;
+  setDate: (date: string) => void; book: (equipment: Equipment) => void; viewCalendar: (equipment: Equipment) => void;
   error: string; retry: () => void;
 }) {
   const catalog = useRef<HTMLElement>(null);
@@ -74,7 +74,10 @@ export function Catalog({ items, date, window, setDate, book, error, retry }: {
                   <div className="card-location"><MapPin size={15} /> {item.location}</div>
                   <div className="card-footer">
                     <span>{available ? item.available_slots + '개 시작 시간' : maintenance ? '정비 후 예약 가능' : '가능 시간 없음'}</span>
-                    <button className="button secondary" disabled={!available} onClick={() => book(item)} aria-label={item.name + ' 예약하기'}>예약하기</button>
+                    <div className="card-actions">
+                      <button className="button secondary" onClick={() => viewCalendar(item)} aria-label={item.name + ' 주간 일정'}>주간 일정</button>
+                      <button className="button primary" disabled={!available} onClick={() => book(item)} aria-label={item.name + ' 예약하기'}>예약하기</button>
+                    </div>
                   </div>
                 </div>
               </article>

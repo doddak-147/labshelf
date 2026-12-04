@@ -1,15 +1,17 @@
 'use client';
 
-import { CalendarCheck, CircleAlert, Clock3, History, PackageCheck, Plus } from 'lucide-react';
+import { CalendarCheck, CircleAlert, Clock3, History, PackageCheck, Plus, Wrench } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { Action, Equipment, Reservation, ReservationEvent, User, actionLabels, api, categories, formatDay, formatTime, messageFor, post, statusLabels } from './client';
+import { Action, Equipment, Reservation, ReservationEvent, User, actionLabels, api, blockLabels, categories, formatDay, formatTime, messageFor, post, statusLabels } from './client';
 import { Modal, RegisterDialog } from './dialogs';
+import { MaintenanceDialog, ReplacementDialog } from './operations-dialogs';
 
-type Filter = 'all' | 'reserved' | 'checked_out' | 'overdue' | 'closed';
+type Filter = 'all' | 'reserved' | 'checked_out' | 'overdue' | 'blocked' | 'closed';
 
 function badge(row: Reservation) {
   if (row.overdue) return { text: '연체', color: 'danger' };
-  if (row.expired) return { text: '미수령', color: 'warning' };
+  if (row.blocked_by) return { text: '인수 보류', color: 'warning' };
+  if (row.expired) return { text: '인수 기한 경과', color: 'warning' };
   return { text: statusLabels[row.status], color: row.status === 'reserved' ? 'good' : row.status === 'checked_out' ? 'warning' : 'neutral' };
 }
 
@@ -31,6 +33,7 @@ function HistoryDialog({ reservation, close }: { reservation: Reservation; close
       {events.map((event, index) => <li key={index}>
         <span className="timeline-dot" /><strong>{statusLabels[event.action]}</strong>
         <span>{formatDay(event.occurred_at)} {formatTime(event.occurred_at)} · {event.actor}</span>
+        {event.note && <p className="timeline-note">{event.note}</p>}
       </li>)}
     </ol>}
   </Modal>;
@@ -76,6 +79,8 @@ export function Reservations({ user, items, updateCatalog, notice, browse }: {
   const [history, setHistory] = useState<Reservation | null>(null);
   const [action, setAction] = useState<{ reservation: Reservation; action: Action } | null>(null);
   const [registration, setRegistration] = useState(false);
+  const [maintenance, setMaintenance] = useState<Equipment | null>(null);
+  const [replacement, setReplacement] = useState<{ id: number; equipment: string } | null>(null);
   const manager = user.role === 'manager';
   useEffect(() => {
     const controller = new AbortController();
@@ -95,8 +100,10 @@ export function Reservations({ user, items, updateCatalog, notice, browse }: {
   const reserved = records.filter((row) => row.status === 'reserved' && !row.expired).length;
   const checkedOut = records.filter((row) => row.status === 'checked_out' && !row.overdue).length;
   const overdue = records.filter((row) => row.overdue).length;
+  const blocked = records.filter((row) => row.blocked_by).length;
   const shown = records.filter((row) => filter === 'all' || (filter === 'overdue' && row.overdue) ||
-    (filter === 'closed' && (row.expired || row.status === 'returned' || row.status === 'cancelled')) ||
+    (filter === 'blocked' && row.blocked_by) || (filter === 'closed' && (
+      row.expired || ['returned', 'cancelled', 'no_show', 'unfulfilled'].includes(row.status))) ||
     (filter === row.status && !row.overdue && !row.expired));
   const refresh = () => setVersion((value) => value + 1);
 
@@ -116,10 +123,11 @@ export function Reservations({ user, items, updateCatalog, notice, browse }: {
           <div className="stat"><CalendarCheck size={20} /><span>예약됨</span><strong>{rows && !error ? reserved : '—'}</strong></div>
           <div className="stat"><PackageCheck size={20} /><span>대여 중</span><strong>{rows && !error ? checkedOut : '—'}</strong></div>
           <div className="stat stat-alert"><CircleAlert size={20} /><span>연체</span><strong>{rows && !error ? overdue : '—'}</strong></div>
+          <div className="stat"><Wrench size={20} /><span>인수 보류</span><strong>{rows && !error ? blocked : '—'}</strong></div>
         </div>
         <div className="list-panel">
           <div className="list-head"><h2>예약 내역</h2><div className="filter-list" aria-label="예약 상태 필터">
-            {([['all', '전체'], ['reserved', '예약'], ['checked_out', '대여 중'], ['overdue', '연체'], ['closed', '완료']] as const).map(([key, label]) =>
+            {([['all', '전체'], ['reserved', '예약'], ['checked_out', '대여 중'], ['overdue', '연체'], ['blocked', '인수 보류'], ['closed', '완료']] as const).map(([key, label]) =>
               <button key={key} className="filter-button" aria-pressed={key === filter} onClick={() => setFilter(key)}>{label}</button>)}
           </div></div>
           {error && <div className="empty-state" role="alert"><p>{error}</p><button className="button secondary" onClick={refresh}>다시 불러오기</button></div>}
@@ -135,11 +143,16 @@ export function Reservations({ user, items, updateCatalog, notice, browse }: {
             return <article className="reservation-row" key={row.id} aria-label={row.equipment + ' 예약'}>
               <div><span className="code">{row.code}</span><h3>{row.equipment}</h3>
                 <p>{formatDay(row.starts_at)} · {formatTime(row.starts_at)}–{formatTime(row.ends_at)}{manager ? ' · ' + row.borrower : ''}</p>
+                {row.blocked_by && <p className="pickup-reason">{blockLabels[row.blocked_by]}</p>}
+                {row.status === 'reserved' && !row.expired && <p>인수 기한 {formatTime(row.pickup_due_at)} KST</p>}
               </div>
               <span className={'status ' + status.color}><i />{status.text}</span>
               <div className="row-actions">
                 <button className="button secondary compact" onClick={() => setHistory(row)}><History size={15} />이력</button>
                 {nextAction && <button className="button secondary compact" onClick={() => setAction({ reservation: row, action: nextAction })}>{actionLabels[nextAction]}</button>}
+                {manager && row.status === 'reserved' && !row.expired && <button className="button secondary compact" onClick={() => setReplacement(row)}>
+                  {row.blocked_by ? '대체 장비 배정' : '장비 변경'}
+                </button>}
               </div>
             </article>;
           })}
@@ -150,6 +163,7 @@ export function Reservations({ user, items, updateCatalog, notice, browse }: {
           <article className="reservation-row inventory-row" key={item.id}>
             <div><span className="code">{item.code}</span><h3>{item.name}</h3><p>{categories[item.category]} · {item.location}</p></div>
             <span className={'status ' + (item.state === 'ready' ? 'good' : 'warning')}><i />{item.state === 'ready' ? '운영 중' : '점검 중'}</span>
+            <button className="button secondary compact" onClick={() => setMaintenance(item)} aria-label={item.name + ' 점검 일정'}>점검 일정</button>
           </article>
         ))}
       </div>}
@@ -159,6 +173,12 @@ export function Reservations({ user, items, updateCatalog, notice, browse }: {
       }} />}
       {registration && <RegisterDialog close={() => setRegistration(false)} onRegistered={() => {
         setRegistration(false); updateCatalog(); notice('장비를 등록했습니다.');
+      }} />}
+      {maintenance && <MaintenanceDialog item={maintenance} close={() => setMaintenance(null)} updated={(text) => {
+        refresh(); updateCatalog(); notice(text);
+      }} replace={(row) => { setMaintenance(null); setReplacement(row); }} />}
+      {replacement && <ReplacementDialog reservation={replacement} close={() => setReplacement(null)} done={(text) => {
+        setReplacement(null); setFilter('all'); refresh(); updateCatalog(); notice(text);
       }} />}
     </section>
   );

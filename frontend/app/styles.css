@@ -179,6 +179,7 @@ svg { flex-shrink: 0; }
 }
 .card-footer span { color: var(--muted); font-size: 13px; }
 .card-footer .button { min-height: 34px; padding: 4px 10px; }
+.card-actions { display: flex; flex-wrap: wrap; gap: 5px; }
 .skeleton { min-height: 264px; border-radius: 13px; background: #e9efea; }
 .empty-state {
   display: grid; justify-items: center; gap: 8px; padding: 36px 16px; text-align: center;
@@ -192,7 +193,7 @@ svg { flex-shrink: 0; }
 .page-heading h1 { font-size: clamp(32px,4vw,49px); letter-spacing: -.065em; line-height: 1.22; margin: 4px 0 7px; }
 .page-heading p { color: var(--muted); }
 .management-tabs { display: flex; flex-wrap: wrap; gap: 7px; margin: 0 0 17px; }
-.stat-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; margin: 0 0 17px; }
+.stat-grid { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 12px; margin: 0 0 17px; }
 .stat {
   display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 7px 8px;
   border: 1px solid var(--line); background: var(--paper); border-radius: 11px; padding: 14px 17px;
@@ -208,9 +209,10 @@ svg { flex-shrink: 0; }
   display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(105px, 170px);
   align-items: center; gap: 9px 14px; padding: 13px 16px; border-top: 1px solid var(--line);
 }
-.inventory-row { grid-template-columns: 1fr auto; }
+.inventory-row { grid-template-columns: minmax(0,1fr) auto auto; }
 .reservation-row h3 { font-size: 16px; margin: 2px 0; }
 .reservation-row p { color: var(--muted); font-size: 13px; }
+.reservation-row .pickup-reason { color: var(--warn); font-weight: 700; margin: 3px 0 1px; }
 .row-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 5px; }
 body:has(dialog[open]) { overflow: hidden; }
 .dialog {
@@ -219,6 +221,7 @@ body:has(dialog[open]) { overflow: hidden; }
   box-shadow: 0 24px 82px #102a1a45; overscroll-behavior: contain;
 }
 .dialog::backdrop { background: #101f19a0; }
+.dialog-wide { width: min(880px, calc(100vw - 28px)); }
 .dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 13px; }
 .dialog-head h2 { letter-spacing: -.045em; font-size: 23px; }
 .icon-button {
@@ -257,8 +260,42 @@ body:has(dialog[open]) { overflow: hidden; }
 .timeline { padding: 0; list-style: none; margin: 0; }
 .timeline li { display: grid; grid-template-columns: 14px 1fr; align-items: center; column-gap: 5px; padding: 8px 0; border-bottom: 1px solid var(--line); }
 .timeline li strong { font-size: 14px; }
-.timeline li span:last-child { grid-column: 2; color: var(--muted); font-size: 13px; }
+.timeline li span:not(.timeline-dot), .timeline-note { grid-column: 2; color: var(--muted); font-size: 13px; }
+.timeline-note { margin-top: 3px; }
 .timeline-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.tool-description { margin-bottom: 10px; }
+.calendar-head { display: flex; justify-content: space-between; align-items: center; gap: 8px 14px; flex-wrap: wrap; margin-bottom: 12px; }
+.calendar-head h3 { font-size: 17px; }
+.calendar-controls { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 650; }
+.calendar-controls button:disabled { opacity: .5; }
+.calendar-legend { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 9px; }
+.calendar-key { padding: 4px 7px; font-size: 13px; border-radius: 5px; font-weight: 650; }
+.calendar-scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; }
+.calendar-table { min-width: 648px; width: 100%; border-collapse: collapse; font-size: 13px; }
+.calendar-table th { text-align: center; white-space: nowrap; padding: 6px 5px; }
+.calendar-table tbody th { min-width: 52px; }
+.calendar-table thead { background: var(--surface); }
+.calendar-table tbody tr { border-top: 1px solid var(--line); }
+.calendar-table td { padding: 4px; }
+.calendar-cell { display: grid; place-items: center; border: 1px solid transparent; min-height: 33px; width: 100%; padding: 4px; font-size: 13px; font-weight: 700; border-radius: 5px; white-space: nowrap; }
+.calendar-available { background: #e8f5eb; color: #21583b; }
+button.calendar-available:hover { border-color: #6d9c80; background: #dcefe1; }
+.calendar-reserved { background: #eeeff4; color: #505a75; }
+.calendar-maintenance { background: #fff1da; color: var(--warn); }
+.calendar-closed { background: var(--surface); color: var(--muted); }
+.maintenance-layout { display: grid; grid-template-columns: minmax(0,1.4fr) minmax(0,1fr); gap: 12px; }
+.maintenance-schedule { display: grid; align-content: start; gap: 8px; }
+.maintenance-entry, .maintenance-form { border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+.maintenance-entry { display: grid; gap: 6px; }
+.maintenance-entry > button { justify-self: start; }
+.maintenance-entry p { color: var(--muted); font-size: 13px; }
+.maintenance-title { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px; }
+.maintenance-title strong, .maintenance-form h3 { display: flex; align-items: center; gap: 6px; font-size: 15px; }
+.maintenance-title strong, .affected-list li > span { min-width: 0; overflow-wrap: anywhere; }
+.maintenance-form { align-content: start; }
+.affected-list { list-style: none; display: grid; gap: 5px; margin: 0; padding: 5px 0 0; border-top: 1px solid var(--line); }
+.affected-list li { display: flex; align-items: center; justify-content: space-between; gap: 5px; font-size: 13px; }
+.maintenance-layout + .inline-error { margin-top: 8px; }
 
 @media (max-width: 1050px) {
   .app-shell { grid-template-columns: 177px minmax(0, 1fr); }
@@ -314,9 +351,13 @@ body:has(dialog[open]) { overflow: hidden; }
   .card-footer .button { width: 100%; }
   .card-status { left: 6px; top: 6px; }
   .stat { padding: 10px 7px; font-size: 13px; gap: 4px; }
+  .stat-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .stat svg { width: 17px; }
   .reservation-row { grid-template-columns: minmax(0,1fr) auto; padding: 10px; gap: 6px 9px; }
   .reservation-row .row-actions { grid-column: 1 / -1; }
+  .inventory-row .button { grid-column: 1 / -1; justify-self: start; }
+  .maintenance-layout { grid-template-columns: 1fr; }
+  .calendar-controls { flex-wrap: wrap; }
   .list-head { padding: 11px; }
 }
 @media (prefers-reduced-motion: reduce) {

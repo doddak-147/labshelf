@@ -1,13 +1,15 @@
 'use client';
 
-import { CalendarDays, ChevronDown, Clock3, DoorOpen, LibraryBig, PackageSearch, Settings2, UserRound } from 'lucide-react';
+import { CalendarDays, ChevronDown, Clock3, DoorOpen, LibraryBig, PackageSearch, RotateCcw, Settings2, UserRound } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Catalog } from './catalog';
-import { Equipment, Role, Session, User, api, messageFor, post } from './client';
-import { BookingDialog, SignIn } from './dialogs';
+import { ApiError, Equipment, Role, Session, User, api, messageFor, post } from './client';
+import { BookingDialog, Modal, SignIn } from './dialogs';
+import { CalendarDialog } from './operations-dialogs';
 import { Reservations } from './reservations';
 
 type Page = 'catalog' | 'mine' | 'operations';
+type GearSelection = { item: Equipment; day: string; start?: string };
 
 export default function Home() {
   const [info, setInfo] = useState<Session | null>(null);
@@ -18,11 +20,14 @@ export default function Home() {
   const [version, setVersion] = useState(0);
   const [signIn, setSignIn] = useState(false);
   const [roleBusy, setRoleBusy] = useState(false);
-  const [equipment, setEquipment] = useState<Equipment | null>(null);
+  const [selection, setSelection] = useState<GearSelection | null>(null);
+  const [calendar, setCalendar] = useState<Equipment | null>(null);
+  const [resetDialog, setResetDialog] = useState(false);
+  const [resetError, setResetError] = useState('');
   const [notice, setNotice] = useState('');
   const [sessionVersion, setSessionVersion] = useState(0);
   const afterSignIn = useRef<Page>('catalog');
-  const pendingGear = useRef<Equipment | null>(null);
+  const pendingGear = useRef<GearSelection | null>(null);
   const roleMenu = useRef<HTMLDetailsElement>(null);
   const me = info?.user;
 
@@ -30,7 +35,8 @@ export default function Home() {
     const controller = new AbortController();
     api<Session>('/session', { signal: controller.signal }).then((received) => {
       setInfo(received);
-      setDate((current) => current || received.window.suggested);
+      setDate((current) => current >= received.window.today && current <= received.window.last_date
+        ? current : received.window.suggested);
       setProblem('');
     }).catch((error) => {
       if (!controller.signal.aborted) setProblem(messageFor(error));
@@ -39,18 +45,28 @@ export default function Home() {
   }, [sessionVersion]);
 
   useEffect(() => {
-    if (!date) return;
+    if (!date || !info) return;
     const controller = new AbortController();
     api<{ equipment: Equipment[] }>('/equipment?day=' + date, { signal: controller.signal }).then((data) => {
       setItems(data.equipment);
       setProblem('');
     }).catch((error) => {
-      if (!controller.signal.aborted) setProblem(messageFor(error));
+      if (controller.signal.aborted) return;
+      if (error instanceof ApiError && error.code === 'demo_refresh') {
+        setItems(null);
+        setInfo(null);
+        setPage('catalog');
+      }
+      setProblem(messageFor(error));
     });
     return () => controller.abort();
-  }, [date, version]);
+  }, [date, version, info]);
 
   const refreshCatalog = () => setVersion((count) => count + 1);
+  function retryCatalog() {
+    if (date && info) refreshCatalog();
+    else setSessionVersion((count) => count + 1);
+  }
   function goto(next: Page) {
     setPage(next);
     window.scrollTo({ top: 0, behavior: 'instant' });
@@ -62,7 +78,7 @@ export default function Home() {
   function onSignedIn(user: User) {
     setInfo((current) => current && { ...current, user });
     setSignIn(false);
-    if (pendingGear.current && user.role === 'student') setEquipment(pendingGear.current);
+    if (pendingGear.current && user.role === 'student') setSelection(pendingGear.current);
     pendingGear.current = null;
     const desired = afterSignIn.current;
     goto(user.role === 'manager' ? 'operations' : desired === 'operations' ? 'mine' : desired);
@@ -101,6 +117,24 @@ export default function Home() {
       setRoleBusy(false);
     }
   }
+  async function resetDemo() {
+    if (roleBusy || !me) return;
+    setRoleBusy(true);
+    setResetError('');
+    try {
+      const demo = await api<Session>('/session/demo/reset', post({ role: me.role }));
+      setItems(null);
+      setInfo(demo);
+      setDate(demo.window.suggested);
+      setResetDialog(false);
+      roleMenu.current?.removeAttribute('open');
+      setNotice('이 브라우저의 데모를 새로 시작했습니다.');
+    } catch (error) {
+      setResetError(messageFor(error));
+    } finally {
+      setRoleBusy(false);
+    }
+  }
   function navigate(next: Page) {
     if (next === 'mine' && me?.role !== 'student') {
       if (me && info?.demo_enabled) void switchRole('student');
@@ -114,16 +148,17 @@ export default function Home() {
     }
     goto(next);
   }
-  function book(item: Equipment) {
+  function book(item: Equipment, day = date, start?: string) {
+    setCalendar(null);
     if (me?.role === 'student') {
-      setEquipment(item);
+      setSelection({ item, day, start });
       return;
     }
     if (me && !info?.demo_enabled) {
       setNotice('학생 계정으로 로그인한 뒤 예약할 수 있습니다.');
       return;
     }
-    pendingGear.current = item;
+    pendingGear.current = { item, day, start };
     loginTo('catalog');
   }
 
@@ -158,6 +193,7 @@ export default function Home() {
               {info?.demo_enabled && <>
                 <button type="button" onClick={() => void switchRole('student')} disabled={roleBusy}>학생으로 전환</button>
                 <button type="button" onClick={() => void switchRole('manager')} disabled={roleBusy}>관리자로 전환</button>
+                <button type="button" onClick={() => { setResetError(''); setResetDialog(true); }} disabled={roleBusy}><RotateCcw size={15} />데모 초기화</button>
               </>}
               <button type="button" onClick={() => void signOut()} disabled={roleBusy}><DoorOpen size={16} />로그아웃</button>
             </div>
@@ -171,16 +207,26 @@ export default function Home() {
           </div>}
           {page === 'catalog' ? <Catalog items={items} date={date} window={info?.window} setDate={(day) => {
             setItems(null); setDate(day);
-          }} book={book} error={problem} retry={() => date ? refreshCatalog() : setSessionVersion((count) => count + 1)} />
+          }} book={book} viewCalendar={setCalendar} error={problem} retry={retryCatalog} />
             : me && <Reservations key={me.id + ':' + page} user={me} items={items} updateCatalog={refreshCatalog} notice={setNotice} browse={() => goto('catalog')} />}
         </main>
       </div>
       {signIn && <SignIn allowDemo={info?.demo_enabled ?? false} close={() => {
         setSignIn(false); pendingGear.current = null;
       }} onSuccess={onSignedIn} />}
-      {equipment && info && <BookingDialog equipment={equipment} initialDate={date} dates={info.window} close={() => setEquipment(null)} onBooked={(item, day) => {
-        setEquipment(null); setDate(day); setNotice(item.name + ' 예약이 확정됐습니다.'); refreshCatalog(); goto('mine');
+      {calendar && info && <CalendarDialog equipment={calendar} initialDay={date} dates={info.window} close={() => setCalendar(null)} choose={book} />}
+      {selection && info && <BookingDialog equipment={selection.item} initialDate={selection.day} initialStart={selection.start}
+        dates={info.window} close={() => setSelection(null)} onBooked={(item, day) => {
+        setSelection(null); setDate(day); setNotice(item.name + ' 예약이 확정됐습니다.'); refreshCatalog(); goto('mine');
       }} />}
+      {resetDialog && <Modal title="데모 초기화" close={() => { if (!roleBusy) setResetDialog(false); }}>
+        <p className="muted">이 브라우저에서 새 가상 장비와 예약으로 다시 시작합니다.</p>
+        {resetError && <p className="inline-error" role="alert">{resetError}</p>}
+        <div className="dialog-actions">
+          <button className="button secondary" onClick={() => setResetDialog(false)} disabled={roleBusy}>돌아가기</button>
+          <button className="button primary" onClick={() => void resetDemo()} disabled={roleBusy}>새 데모 시작</button>
+        </div>
+      </Modal>}
     </div>
   );
 }

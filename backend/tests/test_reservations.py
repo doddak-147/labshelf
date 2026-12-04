@@ -10,6 +10,7 @@ import pytest
 
 from app.api import create_app
 from app.auth import password_hash
+from app.operations import release_no_shows
 from app.schedule import KST, today
 
 
@@ -23,7 +24,8 @@ def service():
         control.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
         options = "-csearch_path=" + schema + ",public"
         try:
-            app = create_app(dsn, demo=True, secure_cookie=False, pool_options={"options": options})
+            app = create_app(dsn, demo=True, secure_cookie=False, pool_options={"options": options},
+                             maintenance_worker=False)
             with TestClient(app) as client:
                 yield client, options
         finally:
@@ -49,6 +51,10 @@ def reservation(equipment_id, hour=10, duration=1):
     start = datetime.combine(today() + timedelta(days=2), time(hour), KST)
     return {"equipment_id": equipment_id, "starts_at": start.isoformat(),
             "ends_at": (start + timedelta(hours=duration)).isoformat()}
+
+
+def workspace_id(conn, account):
+    return conn.execute("SELECT workspace_id FROM accounts WHERE id=%s", (account["id"],)).fetchone()[0]
 
 
 def test_twenty_overlapping_requests_confirm_exactly_one_reservation(service):
@@ -99,9 +105,9 @@ def test_check_out_and_return_change_status_and_history(service):
     now = datetime.now(timezone.utc)
     with connect(os.environ["TEST_DATABASE_URL"], options=options) as conn:
         identifier = conn.execute(
-            """INSERT INTO reservations (equipment_id,account_id,schedule)
-               VALUES (%s,%s,tstzrange(%s,%s,'[)')) RETURNING id""",
-            (tripod, student["id"], now - timedelta(minutes=10), now + timedelta(minutes=10)),
+            """INSERT INTO reservations (workspace_id,equipment_id,account_id,schedule)
+               VALUES (%s,%s,%s,tstzrange(%s,%s,'[)')) RETURNING id""",
+            (workspace_id(conn, student), tripod, student["id"], now - timedelta(minutes=10), now + timedelta(minutes=10)),
         ).fetchone()[0]
         conn.execute("INSERT INTO reservation_events (reservation_id,actor_id,action) VALUES (%s,%s,'reserved')",
                      (identifier, student["id"]))
@@ -119,12 +125,14 @@ def test_check_out_and_return_change_status_and_history(service):
 
 def test_students_only_see_their_own_reservations(service):
     client, options = service
-    login(client, "student")
+    student = login(client, "student")
     reservations = client.get("/api/reservations").json()["reservations"]
     assert reservations
     with connect(os.environ["TEST_DATABASE_URL"], options=options) as conn:
-        conn.execute("INSERT INTO accounts (email,display_name,role,password_hash) VALUES (%s,%s,'student',%s)",
-                     ("other@labshelf.example", "다른 학생", password_hash.hash("local-test-password")))
+        conn.execute("""INSERT INTO accounts (workspace_id,email,display_name,role,password_hash)
+                        VALUES (%s,%s,%s,'student',%s)""",
+                     (workspace_id(conn, student), "other@labshelf.example", "다른 학생",
+                      password_hash.hash("local-test-password")))
     response = client.post("/api/session", json={
         "email": "other@labshelf.example", "password": "local-test-password",
     })
@@ -147,3 +155,109 @@ def test_maintenance_validation_and_inventory_permissions(service):
     login(client, "manager")
     assert client.post("/api/equipment", json=manifest).status_code == 201
     assert client.post("/api/equipment", json=manifest).status_code == 409
+
+
+
+def test_release_no_shows_once_and_record_equipment_failure(service):
+    client, options = service
+    student = login(client, "student")
+    items = equipment(client)
+    now = datetime.now(timezone.utc)
+    with connect(os.environ["TEST_DATABASE_URL"], options=options) as conn:
+        scope = workspace_id(conn, student)
+        opened_ids = []
+        for code in ("NB-001", "MC-001"):
+            conn.execute(
+                "UPDATE reservations SET status='cancelled' WHERE equipment_id=%s AND status='reserved'",
+                (items[code]["id"],),
+            )
+            row = conn.execute(
+                """INSERT INTO reservations (workspace_id,equipment_id,account_id,schedule)
+                   VALUES (%s,%s,%s,tstzrange(%s,%s,'[)')) RETURNING id""",
+                (scope, items[code]["id"], student["id"], now - timedelta(minutes=25), now + timedelta(minutes=35)),
+            ).fetchone()
+            opened_ids.append(row[0])
+        microphone = items["MC-001"]["id"]
+        conn.execute(
+            """UPDATE reservation_events SET occurred_at=%s WHERE action='checked_out'
+               AND reservation_id=(SELECT id FROM reservations WHERE equipment_id=%s AND status='checked_out')""",
+            (now - timedelta(hours=2), microphone),
+        )
+        assert release_no_shows(conn, scope, items["NB-001"]["id"]) == 1
+        assert release_no_shows(conn, scope, microphone) == 1
+        assert release_no_shows(conn, scope, microphone) == 0
+        assert conn.execute(
+            "SELECT status FROM reservations WHERE id=ANY(%s) ORDER BY id", (opened_ids,),
+        ).fetchall() == [("no_show",), ("unfulfilled",)]
+        assert conn.execute(
+            "SELECT action, actor_id FROM reservation_events WHERE reservation_id=ANY(%s) ORDER BY id",
+            (opened_ids,),
+        ).fetchall() == [("no_show", None), ("unfulfilled", None)]
+        assert conn.execute(
+            """INSERT INTO reservations (workspace_id,equipment_id,account_id,schedule)
+               VALUES (%s,%s,%s,tstzrange(%s,%s,'[)')) RETURNING id""",
+            (scope, items["NB-001"]["id"], student["id"], now, now + timedelta(minutes=35)),
+        ).fetchone()
+
+
+def test_maintenance_blocks_calendar_and_allows_reassigning_affected_booking(service):
+    client, _ = service
+    login(client, "student")
+    original = equipment(client)["NB-001"]["id"]
+    book = reservation(original, 14)
+    result = client.post("/api/reservations", json=book)
+    assert result.status_code == 201
+    identifier = result.json()["id"]
+    assert client.post(f"/api/equipment/{original}/maintenance", json={
+        "starts_at": book["starts_at"], "ends_at": book["ends_at"], "reason": "정기 검사",
+    }).status_code == 403
+
+    login(client, "manager")
+    spare = client.post("/api/equipment", json={
+        "code": "NB-SPARE", "name": "예비 노트북", "category": "laptop",
+        "location": "장비실", "detail": "표준 충전기 포함",
+    }).json()["id"]
+    body = {"starts_at": book["starts_at"], "ends_at": book["ends_at"], "reason": "정기 검사"}
+    result = client.post(f"/api/equipment/{original}/maintenance", json=body)
+    assert result.status_code == 201 and result.json()["affected"][0]["id"] == identifier
+    assert client.post(f"/api/equipment/{original}/maintenance", json=body).status_code == 409
+    date = book["starts_at"][:10]
+    window = client.get(f"/api/equipment/{original}/calendar", params={"day": date}).json()
+    assert len(window["days"]) == 7 and window["days"][0]["slots"][5]["status"] == "maintenance"
+    assert spare in [item["id"] for item in client.get(f"/api/reservations/{identifier}/alternatives").json()["equipment"]]
+    assert client.patch(f"/api/reservations/{identifier}/equipment", json={"equipment_id": spare}).status_code == 200
+    maintenance_id = result.json()["id"]
+    assert client.get(f"/api/equipment/{original}/maintenance").json()["windows"][0]["affected"] == []
+
+    login(client, "student")
+    assert client.post("/api/reservations", json=book).json()["detail"]["code"] == "equipment_unavailable"
+    assert client.get(f"/api/reservations/{identifier}/events").json()["events"][-1]["action"] == "reassigned"
+    login(client, "manager")
+    assert client.post(f"/api/equipment/{original}/maintenance/{maintenance_id}/cancel").status_code == 200
+    restored = client.get(f"/api/equipment/{original}/calendar", params={"day": date}).json()
+    assert restored["days"][0]["slots"][5]["status"] == "available"
+
+
+def test_new_demo_workspaces_isolate_manager_and_can_reset(service):
+    client, _ = service
+    first, second = TestClient(client.app), TestClient(client.app)
+    try:
+        login(first, "manager")
+        loan = next(row for row in first.get("/api/reservations").json()["reservations"] if row["blocked_by"] == "previous_loan")
+        assert first.post(f"/api/reservations/{loan['id']}/checkout").json()["detail"]["code"] == "equipment_still_on_loan"
+        options = first.get(f"/api/reservations/{loan['id']}/alternatives").json()["equipment"]
+        tripod = next(item for item in options if item["code"] == "TR-001")
+        assert first.patch(f"/api/reservations/{loan['id']}/equipment", json={"equipment_id": tripod["id"]}).status_code == 200
+        assert first.post(f"/api/reservations/{loan['id']}/checkout").json()["status"] == "checked_out"
+        assert first.post(f"/api/reservations/{loan['id']}/return").json()["status"] == "returned"
+
+        login(second, "manager")
+        assert second.get(f"/api/reservations/{loan['id']}/events").status_code == 404
+        assert second.get(f"/api/equipment/{tripod['id']}/maintenance").status_code == 404
+        assert all(row["id"] != loan["id"] for row in second.get("/api/reservations").json()["reservations"])
+        assert first.post("/api/session/demo/reset", json={"role": "manager"}).status_code == 200
+        assert first.get(f"/api/reservations/{loan['id']}/events").status_code == 404
+        assert any(row["blocked_by"] == "previous_loan" for row in first.get("/api/reservations").json()["reservations"])
+    finally:
+        first.close()
+        second.close()

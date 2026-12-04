@@ -22,7 +22,8 @@ export type Equipment = {
   available_slots: number;
   total_slots: number;
 };
-export type ReservationStatus = 'reserved' | 'checked_out' | 'returned' | 'cancelled';
+export type ReservationStatus = 'reserved' | 'checked_out' | 'returned' | 'cancelled' | 'no_show' | 'unfulfilled';
+export type BlockReason = 'maintenance' | 'previous_loan';
 export type Reservation = {
   id: number;
   equipment_id: number;
@@ -37,12 +38,28 @@ export type Reservation = {
   overdue: boolean;
   can_checkout: boolean;
   expired: boolean;
+  pickup_due_at: string;
+  blocked_by: BlockReason | null;
 };
-export type ReservationEvent = { action: ReservationStatus; occurred_at: string; actor: string };
+export type ReservationEvent = {
+  action: ReservationStatus | 'reassigned'; occurred_at: string; actor: string; note: string | null;
+};
 export type Action = 'cancel' | 'checkout' | 'return';
+export type SlotStatus = 'available' | 'reserved' | 'maintenance' | 'closed';
+export type CalendarDay = { date: string; slots: { starts_at: string; status: SlotStatus }[] };
+export type AffectedBooking = Pick<Reservation, 'id' | 'borrower' | 'status' | 'starts_at' | 'ends_at'>;
+export type MaintenanceWindow = {
+  id: number; starts_at: string; ends_at: string; reason: string;
+  cancelled_at: string | null; finished: boolean; affected: AffectedBooking[];
+};
 
-export const statusLabels: Record<ReservationStatus, string> = {
+export const statusLabels: Record<ReservationEvent['action'], string> = {
   reserved: '예약 완료', checked_out: '대여 중', returned: '반납 완료', cancelled: '취소됨',
+  no_show: '미수령', unfulfilled: '장비실 사유로 종료', reassigned: '대체 장비 배정',
+};
+export const blockLabels: Record<BlockReason, string> = {
+  maintenance: '예약 시간과 장비 점검이 겹칩니다.',
+  previous_loan: '이전 이용자의 반납이 필요합니다.',
 };
 export const actionLabels: Record<Action, string> = {
   cancel: '예약 취소', checkout: '인수 처리', return: '반납 처리',
@@ -100,3 +117,6 @@ export const formatTime = (value: string | number) => timeFormatter.format(new D
 export const dateKey = (value: string) => new Intl.DateTimeFormat('sv-SE', {
   timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit',
 }).format(new Date(value));
+export function addDays(day: string, count: number) {
+  return new Date(Date.parse(day + 'T12:00:00+09:00') + count * 24 * HOUR).toISOString().slice(0, 10);
+}

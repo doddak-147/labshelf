@@ -24,51 +24,53 @@ def new_pool(dsn: str, **kwargs):
     return ConnectionPool(dsn, kwargs={"row_factory": dict_row, **kwargs}, min_size=1, max_size=24, open=False)
 
 
-def initialize(conn, demo: bool):
+def initialize(conn):
     # Serialize migrations and seeding if several API instances start together.
     conn.execute("SELECT pg_advisory_xact_lock(3478194061503)")
     conn.execute("CREATE TABLE IF NOT EXISTS applied_changes (name text PRIMARY KEY)")
-    if conn.execute("SELECT 1 FROM applied_changes WHERE name='schema-1'").fetchone() is None:
-        conn.execute(Path(__file__).with_name("schema.sql").read_text(encoding="utf-8"), prepare=False)
-        conn.execute("INSERT INTO applied_changes VALUES ('schema-1')")
-    if demo and conn.execute("SELECT 1 FROM applied_changes WHERE name='demo-1'").fetchone() is None:
-        with conn.cursor() as cur:
-            cur.executemany(
-                "INSERT INTO accounts (email, display_name, role) VALUES (%s,%s,%s) ON CONFLICT (email) DO NOTHING",
-                DEMO_ACCOUNTS,
-            )
-            cur.executemany(
-                """INSERT INTO equipment (code, name, category, detail, location, image, state)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (code) DO NOTHING""",
-                DEMO_EQUIPMENT,
-            )
-        users = {
-            row["role"]: row["id"]
-            for row in conn.execute(
-                "SELECT id, role FROM accounts WHERE email = ANY(%s)",
-                ([account[0] for account in DEMO_ACCOUNTS],),
-            )
-        }
-        day = today()
-        samples = (
-            ("CM-001", datetime.combine(day + timedelta(days=1), time(14), KST), "reserved"),
-            ("MC-001", datetime.combine(day - timedelta(days=1), time(14), KST), "checked_out"),
+    for key, filename in (("schema-1", "schema.sql"), ("schema-2", "operations.sql")):
+        if conn.execute("SELECT 1 FROM applied_changes WHERE name=%s", (key,)).fetchone() is None:
+            conn.execute(Path(__file__).with_name(filename).read_text(encoding="utf-8"), prepare=False)
+            conn.execute("INSERT INTO applied_changes VALUES (%s)", (key,))
+
+
+def seed_demo(conn, workspace):
+    with conn.cursor() as cur:
+        cur.executemany(
+            "INSERT INTO accounts (workspace_id, email, display_name, role) VALUES (%s,%s,%s,%s)",
+            [(workspace, *account) for account in DEMO_ACCOUNTS],
         )
-        for code, start, status in samples:
-            booking = conn.execute(
-                """INSERT INTO reservations (equipment_id, account_id, schedule, status)
-                   SELECT id, %s, tstzrange(%s, %s, '[)'), %s FROM equipment WHERE code=%s
-                   RETURNING id""",
-                (users["student"], start, start + 2 * HOUR, status, code),
-            ).fetchone()
-            add_event(conn, booking["id"], users["student"], "reserved")
-            if status == "checked_out":
-                add_event(conn, booking["id"], users["manager"], status)
-        conn.execute("INSERT INTO applied_changes VALUES ('demo-1')")
+        cur.executemany(
+            """INSERT INTO equipment (workspace_id, code, name, category, detail, location, image, state)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+            [(workspace, *item) for item in DEMO_EQUIPMENT],
+        )
+    users = {
+        row["role"]: row["id"]
+        for row in conn.execute("SELECT id, role FROM accounts WHERE workspace_id=%s", (workspace,))
+    }
+    day = today()
+    now = datetime.now(KST).replace(second=0, microsecond=0)
+    samples = (
+        ("CM-001", datetime.combine(day + timedelta(days=1), time(14), KST), "reserved"),
+        ("MC-001", datetime.combine(day - timedelta(days=1), time(14), KST), "checked_out"),
+        ("MC-001", now, "reserved"),
+        ("TB-001", now, "reserved"),
+    )
+    for code, start, status in samples:
+        booking = conn.execute(
+            """INSERT INTO reservations (workspace_id, equipment_id, account_id, schedule, status)
+               SELECT workspace_id, id, %s, tstzrange(%s, %s, '[)'), %s
+               FROM equipment WHERE workspace_id=%s AND code=%s RETURNING id""",
+            (users["student"], start, start + 2 * HOUR, status, workspace, code),
+        ).fetchone()
+        add_event(conn, booking["id"], users["student"], "reserved")
+        if status == "checked_out":
+            add_event(conn, booking["id"], users["manager"], status)
 
 
-def add_event(conn, reservation_id: int, actor_id: int, action: str):
+def add_event(conn, reservation_id: int, actor_id: int | None, action: str, note=None):
     conn.execute(
-        "INSERT INTO reservation_events (reservation_id, actor_id, action) VALUES (%s,%s,%s)",
-        (reservation_id, actor_id, action),
+        "INSERT INTO reservation_events (reservation_id, actor_id, action, note) VALUES (%s,%s,%s,%s)",
+        (reservation_id, actor_id, action, note),
     )

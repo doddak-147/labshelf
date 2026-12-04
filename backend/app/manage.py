@@ -22,7 +22,7 @@ def main():
         parser.error("Passwords must match and contain at least 12 characters.")
     try:
         with connect(os.environ["DATABASE_URL"], row_factory=dict_row) as conn:
-            initialize(conn, demo=False)
+            initialize(conn)
             conn.execute("INSERT INTO accounts (email, display_name, role, password_hash) VALUES (%s,%s,%s,%s)",
                          (args.email.casefold().strip(), args.name.strip(), args.role, password_hash.hash(password)))
     except errors.UniqueViolation:

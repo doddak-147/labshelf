@@ -6,11 +6,13 @@ import {
   ApiError, Equipment, HOUR, Session, User, Role, api, categories, formatDay, formatTime, messageFor, post,
 } from './client';
 
-export function Modal({ title, children, close }: { title: string; children: ReactNode; close: () => void }) {
+export function Modal({ title, children, close, wide = false }: {
+  title: string; children: ReactNode; close: () => void; wide?: boolean;
+}) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => { ref.current?.showModal(); }, []);
   return (
-    <dialog ref={ref} aria-labelledby="dialog-title" className="dialog" onCancel={(event) => {
+    <dialog ref={ref} aria-labelledby="dialog-title" className={wide ? 'dialog dialog-wide' : 'dialog'} onCancel={(event) => {
       event.preventDefault();
       close();
     }}>
@@ -65,13 +67,13 @@ export function SignIn({ allowDemo, close, onSuccess }: {
   );
 }
 
-export function BookingDialog({ equipment, initialDate, dates, close, onBooked }: {
-  equipment: Equipment; initialDate: string; dates: Session['window']; close: () => void;
+export function BookingDialog({ equipment, initialDate, initialStart, dates, close, onBooked }: {
+  equipment: Equipment; initialDate: string; initialStart?: string; dates: Session['window']; close: () => void;
   onBooked: (equipment: Equipment, day: string) => void;
 }) {
   const [day, setDay] = useState(initialDate);
   const [starts, setStarts] = useState<string[]>([]);
-  const [start, setStart] = useState('');
+  const [start, setStart] = useState(initialStart ?? '');
   const [duration, setDuration] = useState(1);
   const [loadedDay, setLoadedDay] = useState('');
   const [version, setVersion] = useState(0);
@@ -84,6 +86,7 @@ export function BookingDialog({ equipment, initialDate, dates, close, onBooked }
     }).then((data) => {
       setStarts(data.starts);
       setLoadedDay(day);
+      setStart((current) => data.starts.find((value) => Date.parse(value) === Date.parse(current)) ?? '');
     }).catch((problem) => {
       if (controller.signal.aborted) return;
       setError(messageFor(problem));
@@ -112,7 +115,7 @@ export function BookingDialog({ equipment, initialDate, dates, close, onBooked }
       onBooked(equipment, day);
     } catch (problem) {
       setError(messageFor(problem));
-      if (problem instanceof ApiError && problem.code === 'slot_conflict') {
+      if (problem instanceof ApiError && ['slot_conflict', 'equipment_unavailable', 'booking_window'].includes(problem.code ?? '')) {
         setStart('');
         setVersion((count) => count + 1);
         setLoadedDay('');
@@ -155,7 +158,10 @@ export function BookingDialog({ equipment, initialDate, dates, close, onBooked }
             {durations.map((hours) => <option value={hours} key={hours}>{hours}시간</option>)}
           </select>
         </label>}
-        {start && <p className="booking-summary"><CalendarDays size={17} /> {formatDay(day)} <Clock3 size={17} /> {formatTime(start)}–{formatTime(startAt + duration * HOUR)}</p>}
+        {start && <>
+          <p className="booking-summary"><CalendarDays size={17} /> {formatDay(day)} <Clock3 size={17} /> {formatTime(start)}–{formatTime(startAt + duration * HOUR)}</p>
+          <p className="muted">시작 시각부터 20분 이내에 장비를 인수하세요.</p>
+        </>}
         {error && <p className="inline-error" role="alert">{error}</p>}
         <button className="button primary" disabled={pending || loading || !durations.includes(duration)}>
           {pending ? '예약을 확인하는 중' : '예약 확정'}
