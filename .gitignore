@@ -3,6 +3,7 @@
 __pycache__/
 .pytest_cache/
 .next/
+out/
 node_modules/
 *.tsbuildinfo
 next-env.d.ts

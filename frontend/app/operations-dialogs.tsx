@@ -9,12 +9,14 @@ import {
 import { Modal } from './dialogs';
 
 const slotLabels: Record<SlotStatus, string> = {
-  available: '예약 가능', reserved: '예약됨', maintenance: '점검 중', awaiting_return: '반납 대기', closed: '지난 시간',
+  available: '예약 가능', reserved: '예약됨', waitlist_hold: '대기 제안 중',
+  maintenance: '점검 중', awaiting_return: '반납 대기', closed: '지난 시간',
 };
 
-export function CalendarDialog({ equipment, initialDay, dates, close, choose }: {
+export function CalendarDialog({ equipment, initialDay, dates, close, choose, waitlist }: {
   equipment: Equipment; initialDay: string; dates: Session['window']; close: () => void;
   choose: (item: Equipment, day: string, start: string) => void;
+  waitlist: (item: Equipment, day: string, start: string) => void;
 }) {
   const [day, setDay] = useState(initialDay);
   const [week, setWeek] = useState<{ day: string; days: CalendarDay[] } | null>(null);
@@ -54,6 +56,7 @@ export function CalendarDialog({ equipment, initialDay, dates, close, choose }: 
     <div className="calendar-legend" aria-label="일정 상태">
       {Object.entries(slotLabels).map(([key, label]) => <span className={'calendar-key calendar-' + key} key={key}>{label}</span>)}
     </div>
+    <p className="muted tool-description">예약된 시간이나 대기 제안 중인 시간을 눌러 대기 신청할 수 있습니다.</p>
     {error && <div className="inline-error" role="alert">{error} <button className="button secondary compact" onClick={() => { setError(''); setReload((count) => count + 1); }}>다시 불러오기</button></div>}
     {!error && !current && <p role="status" className="muted">주간 일정을 불러오는 중입니다.</p>}
     {!error && current && <div className="calendar-scroll" role="region" aria-label="요일과 시간별 장비 일정" tabIndex={0}>
@@ -64,11 +67,16 @@ export function CalendarDialog({ equipment, initialDay, dates, close, choose }: 
           {current.map((entry) => {
             const cell = entry.slots[index];
             const label = slotLabels[cell.status];
+            const timeLabel = formatDay(entry.date) + ' ' + formatTime(cell.starts_at);
             return <td key={entry.date}>
               {cell.status === 'available' ? <button
                 type="button" className="calendar-cell calendar-available"
-                aria-label={formatDay(entry.date) + ' ' + formatTime(cell.starts_at) + ' 예약 가능'}
+                aria-label={timeLabel + ' 예약 가능'}
                 onClick={() => choose(equipment, entry.date, cell.starts_at)}>{label}</button>
+                : (cell.status === 'reserved' || cell.status === 'waitlist_hold') && Date.parse(cell.starts_at) > Date.now()
+                  ? <button type="button" className={'calendar-cell calendar-' + cell.status}
+                    aria-label={timeLabel + ' ' + label + ' · 대기 신청'}
+                    onClick={() => waitlist(equipment, entry.date, cell.starts_at)}>{label}</button>
                 : <span className={'calendar-cell calendar-' + cell.status}>{label}</span>}
             </td>;
           })}

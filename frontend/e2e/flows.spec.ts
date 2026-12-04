@@ -1,9 +1,10 @@
 import { expect, test, type Page } from '@playwright/test';
 
 const laptop = '경량 노트북 16″';
+const camera = '미러리스 카메라';
 
 async function openCatalogue(page: Page) {
-  await page.goto('/');
+  await page.goto('./');
   await expect(page.getByRole('heading', { name: laptop })).toBeVisible();
 }
 
@@ -161,4 +162,38 @@ test('schedules maintenance and shows it on the weekly calendar', async ({ page 
   await page.getByRole('button', { name: laptop + ' 주간 일정' }).click();
   await expect(page.getByRole('dialog', { name: '장비 주간 일정' })
     .locator('tbody tr').filter({ hasText: '10:00' }).getByText('점검 중', { exact: true })).toHaveCount(1);
+});
+
+test('offers a cancelled slot to a waiting student who opens the alert and confirms', async ({ page }) => {
+  const roleMenu = page.locator('.role-menu summary');
+  await openCatalogue(page);
+  await page.getByRole('button', { name: '로그인', exact: true }).click();
+  await page.getByRole('button', { name: '학생으로 체험' }).click();
+  await roleMenu.click();
+  await page.getByRole('button', { name: '다른 학생으로 전환' }).click();
+  await expect(roleMenu).toContainText('다른 실습실 학생');
+  await page.getByRole('button', { name: camera + ' 주간 일정' }).click();
+  const week = page.getByRole('dialog', { name: '장비 주간 일정' });
+  await week.getByRole('button', { name: /14:00 예약됨 · 대기 신청/ }).click();
+  await page.getByRole('dialog', { name: '예약 대기 신청' }).getByRole('button', { name: '대기 신청', exact: true }).click();
+  await expect(page.getByRole('article', { name: camera + ' 대기 신청' }).getByText('대기 중')).toBeVisible();
+
+  await roleMenu.click();
+  await page.getByRole('button', { name: '학생으로 전환', exact: true }).click();
+  await page.getByRole('button', { name: '내 예약', exact: true }).click();
+  const original = page.getByRole('article', { name: camera + ' 예약' });
+  await original.getByRole('button', { name: '예약 취소' }).click();
+  await page.getByRole('dialog', { name: '예약 취소' }).getByRole('button', { name: '예약 취소' }).click();
+  await expect(original.getByText('취소됨')).toBeVisible();
+  await expect(page.getByRole('button', { name: '알림', exact: true })).toBeVisible();
+
+  await roleMenu.click();
+  await page.getByRole('button', { name: '다른 학생으로 전환' }).click();
+  await page.getByRole('button', { name: '알림 1개 읽지 않음' }).click();
+  const alert = page.getByRole('dialog', { name: '알림' });
+  await alert.getByRole('button', { name: /빈자리가 생겼어요/ }).click();
+  const offer = page.getByRole('article', { name: camera + ' 대기 신청' });
+  await expect(offer.getByText('예약 제안')).toBeVisible();
+  await offer.getByRole('button', { name: '예약 확정' }).click();
+  await expect(page.getByRole('article', { name: camera + ' 예약' }).getByText('예약 완료', { exact: true })).toBeVisible();
 });

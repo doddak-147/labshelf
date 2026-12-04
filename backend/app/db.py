@@ -1,4 +1,5 @@
 from datetime import datetime, time, timedelta
+import os
 from pathlib import Path
 
 from psycopg.rows import dict_row
@@ -10,6 +11,7 @@ DEMO_ACCOUNTS = (
     ("student@labshelf.example", "실습실 학생", "student"),
     ("manager@labshelf.example", "장비실 관리자", "manager"),
 )
+DEMO_PEER = ("student-peer@labshelf.example", "다른 실습실 학생", "student")
 DEMO_EQUIPMENT = (
     ("NB-001", "경량 노트북 16″", "laptop", "16형 · 16GB RAM · USB-C 충전기", "공학관 2층 장비실", "laptop", "ready"),
     ("TB-001", "펜 태블릿 11″", "tablet", "11형 · 펜슬 및 충전기 포함", "공학관 2층 장비실", "tablet", "ready"),
@@ -29,7 +31,8 @@ DEMO_ACCESSORIES = {
 
 
 def new_pool(dsn: str, **kwargs):
-    return ConnectionPool(dsn, kwargs={"row_factory": dict_row, **kwargs}, min_size=1, max_size=24, open=False)
+    limit = int(os.getenv("DB_POOL_MAX_SIZE", "24"))
+    return ConnectionPool(dsn, kwargs={"row_factory": dict_row, **kwargs}, min_size=1, max_size=limit, open=False)
 
 
 def initialize(conn):
@@ -37,7 +40,7 @@ def initialize(conn):
     conn.execute("SELECT pg_advisory_xact_lock(3478194061503)")
     conn.execute("CREATE TABLE IF NOT EXISTS applied_changes (name text PRIMARY KEY)")
     migrations = (("schema-1", "schema.sql"), ("schema-2", "operations.sql"),
-                  ("schema-3", "lending_controls.sql"))
+                  ("schema-3", "lending_controls.sql"), ("schema-4", "waitlist.sql"))
     for key, filename in migrations:
         if conn.execute("SELECT 1 FROM applied_changes WHERE name=%s", (key,)).fetchone() is None:
             conn.execute(Path(__file__).with_name(filename).read_text(encoding="utf-8"), prepare=False)
@@ -48,7 +51,7 @@ def seed_demo(conn, workspace):
     with conn.cursor() as cur:
         cur.executemany(
             "INSERT INTO accounts (workspace_id, email, display_name, role) VALUES (%s,%s,%s,%s)",
-            [(workspace, *account) for account in DEMO_ACCOUNTS],
+            [(workspace, *account) for account in (*DEMO_ACCOUNTS, DEMO_PEER)],
         )
         cur.executemany(
             """INSERT INTO equipment (workspace_id, code, name, category, detail, location, image, state, accessories)
@@ -56,8 +59,8 @@ def seed_demo(conn, workspace):
             [(workspace, *item, DEMO_ACCESSORIES[item[0]]) for item in DEMO_EQUIPMENT],
         )
     users = {
-        row["role"]: row["id"]
-        for row in conn.execute("SELECT id, role FROM accounts WHERE workspace_id=%s", (workspace,))
+        row["email"]: row["id"]
+        for row in conn.execute("SELECT id, email FROM accounts WHERE workspace_id=%s", (workspace,))
     }
     day = today()
     now = datetime.now(KST).replace(second=0, microsecond=0)
@@ -72,11 +75,11 @@ def seed_demo(conn, workspace):
             """INSERT INTO reservations (workspace_id, equipment_id, account_id, schedule, status)
                SELECT workspace_id, id, %s, tstzrange(%s, %s, '[)'), %s
                FROM equipment WHERE workspace_id=%s AND code=%s RETURNING id""",
-            (users["student"], start, start + 2 * HOUR, status, workspace, code),
+            (users[DEMO_ACCOUNTS[0][0]], start, start + 2 * HOUR, status, workspace, code),
         ).fetchone()
-        add_event(conn, booking["id"], users["student"], "reserved")
+        add_event(conn, booking["id"], users[DEMO_ACCOUNTS[0][0]], "reserved")
         if status == "checked_out":
-            add_event(conn, booking["id"], users["manager"], status)
+            add_event(conn, booking["id"], users[DEMO_ACCOUNTS[1][0]], status)
 
 
 def add_event(conn, reservation_id: int, actor_id: int | None, action: str, note=None):

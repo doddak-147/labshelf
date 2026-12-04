@@ -1,15 +1,16 @@
 'use client';
 
-import { CalendarDays, ChevronDown, Clock3, DoorOpen, LibraryBig, PackageSearch, RotateCcw, Settings2, UserRound } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { CalendarClock, CalendarDays, ChevronDown, Clock3, DoorOpen, LibraryBig, PackageSearch, RotateCcw, Settings2, UserRound } from 'lucide-react';
+import { CSSProperties, useEffect, useRef, useState } from 'react';
 import { Catalog } from './catalog';
-import { ApiError, Equipment, Role, Session, User, api, messageFor, post } from './client';
+import { ApiError, BASE_PATH, DemoRole, Equipment, Session, User, api, messageFor, post } from './client';
 import { BookingDialog, Modal, SignIn } from './dialogs';
 import { CalendarDialog } from './operations-dialogs';
 import { Reservations } from './reservations';
+import { NotificationMenu, WaitlistJoin, WaitlistView } from './waitlist';
 
-type Page = 'catalog' | 'mine' | 'operations';
-type GearSelection = { item: Equipment; day: string; start?: string };
+type Page = 'catalog' | 'mine' | 'operations' | 'waitlist';
+type GearSelection = { item: Equipment; day: string; start?: string; intent?: 'waitlist' };
 
 export default function Home() {
   const [info, setInfo] = useState<Session | null>(null);
@@ -25,6 +26,7 @@ export default function Home() {
   const [resetDialog, setResetDialog] = useState(false);
   const [resetError, setResetError] = useState('');
   const [notice, setNotice] = useState('');
+  const [target, setTarget] = useState<number | null>(null);
   const [sessionVersion, setSessionVersion] = useState(0);
   const afterSignIn = useRef<Page>('catalog');
   const pendingGear = useRef<GearSelection | null>(null);
@@ -67,7 +69,8 @@ export default function Home() {
     if (date && info) refreshCatalog();
     else setSessionVersion((count) => count + 1);
   }
-  function goto(next: Page) {
+  function goto(next: Page, identifier: number | null = null) {
+    setTarget(identifier);
     setPage(next);
     window.scrollTo({ top: 0, behavior: 'instant' });
   }
@@ -84,11 +87,11 @@ export default function Home() {
     goto(user.role === 'manager' ? 'operations' : desired === 'operations' ? 'mine' : desired);
     afterSignIn.current = 'catalog';
   }
-  async function switchRole(role: Role) {
+  async function switchRole(role: DemoRole) {
     if (roleBusy) return;
-    if (me?.role === role) {
+    if (me?.role === 'manager' && role === 'manager') {
       roleMenu.current?.removeAttribute('open');
-      goto(role === 'manager' ? 'operations' : 'catalog');
+      goto('operations');
       return;
     }
     setRoleBusy(true);
@@ -136,7 +139,7 @@ export default function Home() {
     }
   }
   function navigate(next: Page) {
-    if (next === 'mine' && me?.role !== 'student') {
+    if ((next === 'mine' || next === 'waitlist') && me?.role !== 'student') {
       if (me && info?.demo_enabled) void switchRole('student');
       else loginTo('mine');
       return;
@@ -148,28 +151,32 @@ export default function Home() {
     }
     goto(next);
   }
-  function book(item: Equipment, day = date, start?: string) {
+  function book(item: Equipment, day = date, start?: string, intent?: 'waitlist') {
     setCalendar(null);
     if (me?.role === 'student') {
-      setSelection({ item, day, start });
+      setSelection({ item, day, start, intent });
       return;
     }
     if (me && !info?.demo_enabled) {
       setNotice('학생 계정으로 로그인한 뒤 예약할 수 있습니다.');
       return;
     }
-    pendingGear.current = { item, day, start };
+    pendingGear.current = { item, day, start, intent };
     loginTo('catalog');
   }
 
   const navItems = [
     { key: 'catalog', label: '장비 찾기', icon: PackageSearch },
     ...(me?.role !== 'manager' || info?.demo_enabled ? [{ key: 'mine', label: '내 예약', icon: CalendarDays }] : []),
+    ...(me?.role === 'student' ? [{ key: 'waitlist', label: '예약 대기', icon: CalendarClock }] : []),
     ...(me?.role === 'manager' || info?.demo_enabled ? [{ key: 'operations', label: '운영 관리', icon: Settings2 }] : []),
   ] as { key: Page; label: string; icon: typeof PackageSearch }[];
 
   return (
-    <div className="app-shell">
+    <div className="app-shell" style={{
+      '--hero-image': 'url(' + BASE_PATH + '/images/hero.png)',
+      '--equipment-image': 'url(' + BASE_PATH + '/images/equipment.png)',
+    } as CSSProperties}>
       <a href="#main-content" className="skip-link">본문으로 건너뛰기</a>
       <aside className="sidebar">
         <button className="brand" onClick={() => goto('catalog')}>
@@ -187,11 +194,17 @@ export default function Home() {
       <div className="main-column">
         <header className="topbar">
           <div className="topbar-title"><span className="topbar-mobile-icon"><LibraryBig size={20} /></span>{navItems.find((item) => item.key === page)?.label ?? '장비 찾기'}</div>
+          <div className="topbar-actions">
+          {me && <NotificationMenu key={me.id} go={(item) => {
+            if (item.kind === 'waitlist_offer') goto('waitlist', item.waitlist_id);
+            else goto(me.role === 'manager' ? 'operations' : 'mine', item.reservation_id);
+          }} />}
           {me ? <details className="role-menu" ref={roleMenu}>
             <summary><span className="avatar"><UserRound size={17} /></span><span className="role-label">{me.display_name}</span><ChevronDown size={15} /></summary>
             <div className="role-options">
               {info?.demo_enabled && <>
                 <button type="button" onClick={() => void switchRole('student')} disabled={roleBusy}>학생으로 전환</button>
+                <button type="button" onClick={() => void switchRole('student_peer')} disabled={roleBusy}>다른 학생으로 전환</button>
                 <button type="button" onClick={() => void switchRole('manager')} disabled={roleBusy}>관리자로 전환</button>
                 <button type="button" onClick={() => { setResetError(''); setResetDialog(true); }} disabled={roleBusy}><RotateCcw size={15} />데모 초기화</button>
               </>}
@@ -200,6 +213,7 @@ export default function Home() {
           </details> : <button className="button secondary compact" disabled={!info} onClick={() => {
             pendingGear.current = null; loginTo('catalog');
           }}><UserRound size={17} />로그인</button>}
+          </div>
         </header>
         <main className="main-content" id="main-content">
           {notice && <div className="notice" role="status">
@@ -208,14 +222,23 @@ export default function Home() {
           {page === 'catalog' ? <Catalog items={items} date={date} window={info?.window} setDate={(day) => {
             setItems(null); setDate(day);
           }} book={book} viewCalendar={setCalendar} error={problem} retry={retryCatalog} />
-            : me && info && <Reservations key={me.id + ':' + page} user={me} dates={info.window} items={items} updateCatalog={refreshCatalog} notice={setNotice} browse={() => goto('catalog')} />}
+            : page === 'waitlist' && me?.role === 'student'
+              ? <WaitlistView key={me.id} target={target} browse={() => goto('catalog')} updated={refreshCatalog} claimed={(entry, id) => {
+                setNotice(entry.equipment + ' 예약이 확정됐습니다.'); refreshCatalog(); goto('mine', id);
+              }} />
+              : me && info && <Reservations key={me.id + ':' + page} target={target} user={me} dates={info.window} items={items} updateCatalog={refreshCatalog} notice={setNotice} browse={() => goto('catalog')} />}
         </main>
       </div>
       {signIn && <SignIn allowDemo={info?.demo_enabled ?? false} close={() => {
         setSignIn(false); pendingGear.current = null;
       }} onSuccess={onSignedIn} />}
-      {calendar && info && <CalendarDialog equipment={calendar} initialDay={date} dates={info.window} close={() => setCalendar(null)} choose={book} />}
-      {selection && info && <BookingDialog equipment={selection.item} initialDate={selection.day} initialStart={selection.start}
+      {calendar && info && <CalendarDialog equipment={calendar} initialDay={date} dates={info.window} close={() => setCalendar(null)} choose={book}
+        waitlist={(item, day, start) => book(item, day, start, 'waitlist')} />}
+      {selection?.intent === 'waitlist' && selection.start && <WaitlistJoin item={selection.item} start={selection.start}
+        close={() => setSelection(null)} done={() => {
+          setSelection(null); setNotice('대기 신청을 등록했습니다.'); goto('waitlist');
+        }} />}
+      {selection && selection.intent !== 'waitlist' && info && <BookingDialog equipment={selection.item} initialDate={selection.day} initialStart={selection.start}
         dates={info.window} close={() => setSelection(null)} onBooked={(day) => {
         setNotice(selection.item.name + ' 예약이 확정됐습니다.'); setSelection(null); setDate(day); refreshCatalog(); goto('mine');
       }} />}

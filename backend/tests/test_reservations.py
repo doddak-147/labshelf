@@ -1,7 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, time, timedelta, timezone
 import os
-from threading import Barrier
+from threading import Barrier, Event
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -11,7 +11,7 @@ import pytest
 from app import schedule
 from app.api import create_app
 from app.auth import password_hash
-from app.operations import release_no_shows
+from app.operations import release_no_shows, review_pending_loans
 from app.schedule import KST, today
 
 
@@ -419,3 +419,125 @@ def test_inspections_keep_checkout_snapshot_create_maintenance_and_hide_staff_no
     assert visitor.get(url + "/inspection").status_code == 403
     visible = visitor.get(url + "/events").json()["events"][-1]["inspection"]
     assert visible == {**damaged, "note": None}
+
+
+def companion(visitor):
+    client = TestClient(visitor.app)
+    client.cookies.set("labshelf_demo", visitor.cookies.get("labshelf_demo"))
+    return client
+
+
+def test_waitlist_holds_a_slot_for_fifo_and_replays_concurrent_claims(service, visitor, monkeypatch):
+    student = login(visitor, "student")
+    laptop = equipment(visitor)["NB-001"]["id"]
+    payload = reservation(laptop)
+    identifier = visitor.post("/api/reservations", json=payload).json()["id"]
+    with connect(os.environ["TEST_DATABASE_URL"], options=service[1]) as conn:
+        conn.execute(
+            """INSERT INTO accounts (workspace_id, email, display_name, role, password_hash)
+               VALUES (%s,%s,%s,'student',%s)""",
+            (workspace_id(conn, student), "third@labshelf.example", "세 번째 학생", password_hash.hash("test-password")),
+        )
+    first, second = companion(visitor), companion(visitor)
+    try:
+        login(first, "student_peer")
+        assert second.post("/api/session", json={"email": "third@labshelf.example", "password": "test-password"}).status_code == 200
+        assert visitor.post("/api/waitlist", json=payload).json()["detail"]["code"] == "own_booking"
+        first_entry = first.post("/api/waitlist", json=payload)
+        assert first_entry.status_code == 201
+        first_url = f"/api/waitlist/{first_entry.json()['id']}"
+        assert first.post("/api/waitlist", json=payload).json()["id"] == first_entry.json()["id"]
+        second_entry = second.post("/api/waitlist", json=payload)
+        assert second_entry.status_code == 201
+        second_url = f"/api/waitlist/{second_entry.json()['id']}"
+        assert second.post(first_url + "/claim").status_code == 404
+        assert visitor.post(f"/api/reservations/{identifier}/cancel").status_code == 200
+        assert first.get("/api/waitlist").json()["entries"][0]["status"] == "offered"
+        assert second.get("/api/waitlist").json()["entries"][0]["status"] == "waiting"
+        assert visitor.post("/api/reservations", json=payload).json()["detail"]["code"] == "waitlist_hold"
+        calendar = visitor.get(f"/api/equipment/{laptop}/calendar", params={"day": payload["starts_at"][:10]}).json()
+        assert calendar["days"][0]["slots"][1]["status"] == "waitlist_hold"
+        alert = first.get("/api/notifications").json()["notifications"][0]
+        assert alert["kind"] == "waitlist_offer" and alert["read_at"] is None
+        assert first.post(f"/api/notifications/{alert['id']}/read").json()["read_at"]
+        assert second.post(f"/api/notifications/{alert['id']}/read").status_code == 404
+
+        now = schedule.now_kst() + timedelta(minutes=11)
+        monkeypatch.setattr(schedule, "now_kst", lambda: now)
+        review_pending_loans(visitor.app.state.pool, Event())
+        assert first.post(first_url + "/claim").json()["detail"]["code"] == "offer_closed"
+        assert first.get("/api/waitlist").json()["entries"][0]["status"] == "expired"
+        assert second.get("/api/waitlist").json()["entries"][0]["status"] == "offered"
+        assert len(second.get("/api/notifications").json()["notifications"]) == 1
+
+        simultaneous = Barrier(4)
+        def claim(_):
+            simultaneous.wait(timeout=10)
+            response = second.post(second_url + "/claim")
+            assert response.status_code == 200
+            return response.json()["id"]
+
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            accepted = list(workers.map(claim, range(4)))
+        assert len(set(accepted)) == 1
+        assert len(second.get("/api/reservations").json()["reservations"]) == 1
+        events = second.get(f"/api/reservations/{accepted[0]}/events").json()["events"]
+        assert [event["action"] for event in events] == ["reserved"]
+    finally:
+        first.close()
+        second.close()
+
+
+def test_pickup_and_maintenance_notices_are_private_and_reminders_deduplicate(visitor, monkeypatch):
+    login(visitor, "student")
+    body = reservation(equipment(visitor)["NB-001"]["id"], 14)
+    identifier = visitor.post("/api/reservations", json=body).json()["id"]
+    now = datetime.fromisoformat(body["starts_at"]) - timedelta(minutes=25)
+    monkeypatch.setattr(schedule, "now_kst", lambda: now)
+    for _ in range(2):
+        review_pending_loans(visitor.app.state.pool, Event())
+    alerts = visitor.get("/api/notifications").json()["notifications"]
+    pickup = next(alert for alert in alerts if alert["reservation_id"] == identifier)
+    assert pickup["kind"] == "pickup_reminder"
+    assert sum(alert["reservation_id"] == identifier for alert in alerts) == 1
+
+    login(visitor, "manager")
+    result = visitor.post(f"/api/equipment/{body['equipment_id']}/maintenance", json={
+        "starts_at": body["starts_at"], "ends_at": body["ends_at"], "reason": "인수 전 점검",
+    })
+    assert result.status_code == 201
+    assert visitor.get("/api/notifications").json()["notifications"] == []
+    login(visitor, "student")
+    alerts = [alert for alert in visitor.get("/api/notifications").json()["notifications"]
+              if alert["reservation_id"] == identifier]
+    assert [alert["kind"] for alert in alerts] == ["maintenance_hold", "pickup_reminder"]
+
+
+def test_no_show_can_offer_the_remaining_time_to_the_next_student(service, visitor):
+    student = login(visitor, "student")
+    laptop = equipment(visitor)["NB-001"]["id"]
+    wanted = reservation(laptop, 10)
+    now = schedule.now_kst()
+    dsn = os.environ["TEST_DATABASE_URL"]
+    with connect(dsn, options=service[1]) as conn:
+        booking = conn.execute(
+            """INSERT INTO reservations (workspace_id, equipment_id, account_id, schedule)
+               VALUES (%s,%s,%s,tstzrange(%s,%s,'[)')) RETURNING id""",
+            (workspace_id(conn, student), laptop, student["id"],
+             now - timedelta(minutes=5), wanted["ends_at"]),
+        ).fetchone()[0]
+    waiting = companion(visitor)
+    try:
+        login(waiting, "student_peer")
+        response = waiting.post("/api/waitlist", json=wanted)
+        assert response.status_code == 201 and response.json()["status"] == "waiting"
+        with connect(dsn, options=service[1]) as conn:
+            conn.execute(
+                "UPDATE reservations SET schedule=tstzrange(%s, upper(schedule), '[)') WHERE id=%s",
+                (now - timedelta(minutes=25), booking),
+            )
+            assert release_no_shows(conn, equipment=laptop) == 1
+        review_pending_loans(visitor.app.state.pool, Event())
+        assert waiting.get("/api/waitlist").json()["entries"][0]["status"] == "offered"
+    finally:
+        waiting.close()

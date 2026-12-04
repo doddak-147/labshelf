@@ -44,7 +44,7 @@ def workspace_for(request: Request, conn, response: Response | None = None, *, r
     ).fetchone()["id"]
     seed_demo(conn, workspace)
     response.set_cookie(WORKSPACE_COOKIE, token, max_age=int(DEMO_TTL.total_seconds()), httponly=True,
-                        secure=request.app.state.secure_cookie, samesite="strict", path="/")
+                        secure=request.app.state.secure_cookie, samesite="strict", path=request.app.state.cookie_path)
     return workspace
 
 
@@ -84,4 +84,4 @@ def create_session(request: Request, response: Response, conn, account_id: int):
         (digest(token), account_id, datetime.now(timezone.utc) + TTL),
     )
     response.set_cookie(COOKIE, token, max_age=int(TTL.total_seconds()), httponly=True,
-                        secure=request.app.state.secure_cookie, samesite="strict", path="/")
+                        secure=request.app.state.secure_cookie, samesite="strict", path=request.app.state.cookie_path)

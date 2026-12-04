@@ -2,9 +2,11 @@ from datetime import date, timedelta
 import logging
 from threading import Event
 
-from .auth import problem
 from . import schedule
+from .auth import problem
+from .notifications import notify_upcoming_pickups
 from .schedule import HOUR, HORIZON, PICKUP_GRACE, RETURN_WAIT_WINDOW, calendar_starts, opening, today
+from .waitlist import advance_waitlist
 
 LOG = logging.getLogger(__name__)
 PUBLIC_ITEM = "id, code, name, category, detail, location, image, state, accessories"
@@ -58,9 +60,29 @@ def housekeeping(pool, stop: Event):
                 )
                 conn.execute("DELETE FROM sessions WHERE expires_at<=CURRENT_TIMESTAMP")
                 release_no_shows(conn)
+            review_pending_loans(pool, stop)
         except Exception:
             LOG.exception("LabShelf could not finish maintenance.")
         stop.wait(20)
+
+
+def review_pending_loans(pool, stop):
+    with pool.connection() as conn:
+        equipment = conn.execute(
+            """SELECT DISTINCT equipment_id, workspace_id FROM waitlist_entries
+               WHERE status IN ('waiting','offered') ORDER BY equipment_id""",
+        ).fetchall()
+    for item in equipment:
+        if stop.is_set():
+            return
+        with pool.connection() as conn:
+            gear = conn.execute(
+                "SELECT id, name, state FROM equipment WHERE id=%s FOR UPDATE SKIP LOCKED", (item["equipment_id"],),
+            ).fetchone()
+            if gear:
+                advance_waitlist(conn, item["workspace_id"], gear, schedule.now_kst())
+    with pool.connection() as conn:
+        notify_upcoming_pickups(conn, schedule.now_kst())
 
 
 def lock_equipment(conn, workspace, *identifiers):
@@ -121,7 +143,7 @@ def timetable(conn, workspace, first: date, days=1, equipment=None, *, ignore=No
     last_time = opening(first + timedelta(days=days - 1)) + 9 * HOUR
     awaiting_return = (overdue_equipment_ids(conn, workspace, list(results), now)
                        if first_time <= now + RETURN_WAIT_WINDOW else set())
-    blocking = {item["id"]: {"reserved": [], "maintenance": []} for item in items}
+    blocking = {item["id"]: {"reserved": [], "maintenance": [], "waitlist_hold": []} for item in items}
     ranges = conn.execute(
         """SELECT equipment_id, lower(schedule) AS start, upper(schedule) AS finish, 'reserved' AS kind
            FROM reservations
@@ -131,9 +153,13 @@ def timetable(conn, workspace, first: date, days=1, equipment=None, *, ignore=No
            UNION ALL
            SELECT equipment_id, lower(schedule), upper(schedule), 'maintenance' FROM maintenance_windows
            WHERE workspace_id=%s AND equipment_id=ANY(%s) AND cancelled_at IS NULL
+             AND schedule && tstzrange(%s,%s,'[)')
+           UNION ALL
+           SELECT equipment_id, lower(schedule), upper(schedule), 'waitlist_hold' FROM waitlist_entries
+           WHERE workspace_id=%s AND equipment_id=ANY(%s) AND status='offered' AND offer_until>%s
              AND schedule && tstzrange(%s,%s,'[)')""",
         (workspace, list(results), first_time, last_time, ignore, ignore, now - PICKUP_GRACE,
-         workspace, list(results), first_time, last_time),
+         workspace, list(results), first_time, last_time, workspace, list(results), now, first_time, last_time),
     )
     for block in ranges:
         blocking[block["equipment_id"]][block["kind"]].append((block["start"], block["finish"]))
@@ -153,6 +179,8 @@ def timetable(conn, workspace, first: date, days=1, equipment=None, *, ignore=No
                     status = "reserved"
                 elif item["id"] in awaiting_return and hour <= now + RETURN_WAIT_WINDOW:
                     status = "awaiting_return"
+                elif any(start < hour + HOUR and hour < finish for start, finish in blocks["waitlist_hold"]):
+                    status = "waitlist_hold"
                 else:
                     status = "available"
                 slots.append({"starts_at": hour, "status": status})
@@ -224,8 +252,12 @@ def replacement_options(conn, workspace, equipment, category, begin, end):
              AND NOT EXISTS (
                SELECT 1 FROM maintenance_windows m WHERE m.equipment_id=e.id AND m.cancelled_at IS NULL
                  AND m.schedule && tstzrange(%s,%s,'[)')
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM waitlist_entries w WHERE w.equipment_id=e.id AND w.status='offered'
+                 AND w.offer_until>clock_timestamp() AND w.schedule && tstzrange(%s,%s,'[)')
              ) ORDER BY id""",
-        (workspace, equipment, category, begin, end, PICKUP_GRACE, begin, HOUR, begin, end),
+        (workspace, equipment, category, begin, end, PICKUP_GRACE, begin, HOUR, begin, end, begin, end),
     ).fetchall()
 
 

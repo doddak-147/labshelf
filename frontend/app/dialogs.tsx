@@ -137,7 +137,7 @@ export function BookingDialog({ equipment, initialDate, initialStart, dates, res
       setUncertain(ambiguous);
       setError(ambiguous ? '응답을 받지 못했습니다. 선택한 시간의 처리 결과를 다시 확인해 주세요.' : messageFor(problem));
       if (!ambiguous) requestKey.current = null;
-      if (problem instanceof ApiError && ['slot_conflict', 'equipment_unavailable', 'booking_window', 'awaiting_return'].includes(problem.code ?? '')) {
+      if (problem instanceof ApiError && ['slot_conflict', 'equipment_unavailable', 'booking_window', 'awaiting_return', 'waitlist_hold'].includes(problem.code ?? '')) {
         setStart('');
         setVersion((count) => count + 1);
         setLoadedDay('');

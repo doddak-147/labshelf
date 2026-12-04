@@ -68,6 +68,23 @@ svg { flex-shrink: 0; }
   background: var(--paper); border-bottom: 1px solid var(--line); padding: 0 clamp(20px, 3vw, 44px);
 }
 .topbar-title { display: flex; align-items: center; gap: 10px; font-size: 15px; font-weight: 750; }
+.topbar-actions { display: flex; align-items: center; gap: 7px; }
+.notification-button span {
+  min-width: 18px; padding: 2px 4px; border-radius: 12px; background: var(--accent-deep);
+  color: white; text-align: center; font-size: 11px; line-height: 1.3;
+}
+.notification-list { display: grid; list-style: none; padding: 0; margin: 0; }
+.notification-list li + li { border-top: 1px solid var(--line); }
+.notification-list button {
+  display: grid; gap: 4px; width: 100%; padding: 11px 7px; text-align: left;
+  background: var(--paper); color: var(--ink); border: 0; border-radius: 6px;
+}
+.notification-list button:hover { background: var(--mint); }
+.notification-list strong { display: flex; align-items: center; gap: 7px; font-size: 14px; }
+.notification-list button > span { color: var(--muted); font-size: 13px; }
+.notification-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.reservation-row.targeted-row { background: var(--mint); }
+.waitlist-error { margin: 8px; }
 .topbar-mobile-icon { display: none; }
 .role-menu { position: relative; }
 .role-menu summary {
@@ -93,7 +110,7 @@ svg { flex-shrink: 0; }
 .main-content { max-width: 1440px; margin: auto; padding: 27px clamp(20px, 3vw, 44px) 50px; }
 .hero {
   display: flex; align-items: center; min-height: 278px; overflow: hidden; border-radius: 17px;
-  background: linear-gradient(90deg, #081d15 0%, #081d1588 36%, transparent 58%), #0b271d url('/images/hero.png') center 55% / cover no-repeat;
+  background: linear-gradient(90deg, #081d15 0%, #081d1588 36%, transparent 58%), #0b271d var(--hero-image) center 55% / cover no-repeat;
   color: #f8fcf9;
 }
 .hero-content { padding: 32px 0 34px clamp(24px, 4.2vw, 62px); max-width: 59%; }
@@ -147,7 +164,7 @@ svg { flex-shrink: 0; }
 .photo { height: clamp(141px, 13.3vw, 192px); position: relative; overflow: hidden; background: #c5ceca; }
 .sprite {
   position: absolute; width: 100%; aspect-ratio: 1; top: 50%; left: 0; transform: translateY(-50%);
-  background-image: url('/images/equipment.png');
+  background-image: var(--equipment-image);
   background-repeat: no-repeat; background-size: 300% 200%;
 }
 .photo-laptop .sprite { background-position: 0 0; }
@@ -292,6 +309,8 @@ body:has(dialog[open]) { overflow: hidden; }
 .calendar-available { background: #e8f5eb; color: #21583b; }
 button.calendar-available:hover { border-color: #6d9c80; background: #dcefe1; }
 .calendar-reserved { background: #eeeff4; color: #505a75; }
+.calendar-waitlist_hold { background: #eee9fa; color: #59448a; }
+button.calendar-reserved:hover, button.calendar-waitlist_hold:hover { border-color: currentColor; }
 .calendar-maintenance { background: #fff1da; color: var(--warn); }
 .calendar-awaiting_return { background: #ffede6; color: #8c3b26; }
 .calendar-closed { background: var(--surface); color: var(--muted); }
@@ -342,7 +361,7 @@ button.calendar-available:hover { border-color: #6d9c80; background: #dcefe1; }
   .topbar { height: 57px; padding-inline: 14px; }
   .topbar-mobile-icon { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; background: var(--accent-deep); color: #fff; }
   .main-content { padding: 14px 12px 74px; }
-  .hero { min-height: 236px; border-radius: 13px; background-position: 59% center; background-image: linear-gradient(90deg,#081d15f5 4%,#081d15c9 42%,#081d151c 95%),url('/images/hero.png'); }
+  .hero { min-height: 236px; border-radius: 13px; background-position: 59% center; background-image: linear-gradient(90deg,#081d15f5 4%,#081d15c9 42%,#081d151c 95%),var(--hero-image); }
   .hero-content { padding: 20px 0 20px 16px; max-width: 79%; }
   .hero h1 { font-size: 36px; }
   .hero p { margin: 10px 0 14px; font-size: 14px; }

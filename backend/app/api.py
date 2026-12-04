@@ -13,13 +13,15 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstrai
 
 from . import schedule
 from .auth import COOKIE, account_for, create_session, discard_session, dummy_hash, password_hash, problem, require_account, workspace_for
-from .db import DEMO_ACCOUNTS, add_event, initialize, new_pool
+from .db import DEMO_ACCOUNTS, DEMO_PEER, add_event, initialize, new_pool
+from .notifications import notify_maintenance
 from .operations import (
     active_loan, affected_bookings, bookings, ensure_returned_for_nearby_slot, housekeeping,
     inspectable_accessories, lock_equipment, maintenance_conflict, release_no_shows,
     replacement_options, reservation_receipt, timetable,
 )
 from .schedule import HOUR, HORIZON, KST, PICKUP_GRACE, booking_window, valid_window
+from .waitlist import advance_waitlist, ensure_no_hold, entries_for, entry_for, join_waitlist
 
 Category = Literal["laptop", "tablet", "camera", "accessory"]
 Role = Literal["student", "manager"]
@@ -40,7 +42,7 @@ class Login(BaseModel):
 
 
 class SampleLogin(BaseModel):
-    role: Role
+    role: Literal["student", "student_peer", "manager"]
 
 
 class ScheduledTimes(BaseModel):
@@ -113,7 +115,9 @@ def public_account(account):
 
 
 def sample_account(conn, workspace, role):
-    email = next(email for email, _, account_role in DEMO_ACCOUNTS if account_role == role)
+    email = DEMO_PEER[0] if role == "student_peer" else next(
+        email for email, _, account_role in DEMO_ACCOUNTS if account_role == role
+    )
     return conn.execute(
         "SELECT id, display_name, role FROM accounts WHERE workspace_id=%s AND email=%s",
         (workspace, email),
@@ -163,6 +167,7 @@ def create_maintenance_window(conn, workspace, equipment, begin, end, reason, ac
            VALUES (%s,%s,tstzrange(%s,%s,'[)'),%s,%s) RETURNING id""",
         (workspace, equipment, begin, end, reason, actor),
     ).fetchone()
+    notify_maintenance(conn, workspace, equipment, begin, end, row["id"], schedule.now_kst())
     return {**row, "affected": affected_bookings(conn, workspace, equipment, begin, end)}
 
 
@@ -221,9 +226,10 @@ def create_app(dsn: str | None = None, *, demo: bool | None = None, secure_cooki
                 await to_thread(worker.join, 4)
             pool.close()
 
-    app = FastAPI(title="LabShelf API", version="0.3.0", lifespan=lifespan,
+    app = FastAPI(title="LabShelf API", version="0.4.0", lifespan=lifespan,
                   telemetry={"tracing": False, "metrics": False, "logs": False})
     app.state.secure_cookie = secure_cookie
+    app.state.cookie_path = os.getenv("APP_COOKIE_PATH", "/").rstrip("/") or "/"
     app.state.demo_enabled = demo
 
     @app.middleware("http")
@@ -289,7 +295,7 @@ def create_app(dsn: str | None = None, *, demo: bool | None = None, secure_cooki
     def sign_out(request: Request, response: Response):
         with app.state.pool.connection() as conn:
             discard_session(request, conn)
-        response.delete_cookie(COOKIE, secure=secure_cookie, httponly=True, samesite="strict")
+        response.delete_cookie(COOKIE, secure=secure_cookie, httponly=True, samesite="strict", path=app.state.cookie_path)
         return {"user": None}
 
     @app.get("/api/equipment")
@@ -374,11 +380,14 @@ def create_app(dsn: str | None = None, *, demo: bool | None = None, secure_cooki
             with app.state.pool.connection() as conn:
                 workspace = workspace_for(request, conn)
                 user = require_account(request, conn, workspace, "manager")
-                if not lock_equipment(conn, workspace, identifier):
+                gear = lock_equipment(conn, workspace, identifier).get(identifier)
+                if not gear:
                     raise problem(404, "equipment_missing", "장비를 찾을 수 없습니다.")
-                return create_maintenance_window(
+                created = create_maintenance_window(
                     conn, workspace, identifier, body.starts_at, body.ends_at, body.reason, user["id"],
                 )
+                advance_waitlist(conn, workspace, gear, schedule.now_kst())
+                return created
         except errors.ExclusionViolation as exc:
             raise problem(409, "maintenance_overlap", "이미 등록된 점검 일정과 겹칩니다.") from exc
 
@@ -387,7 +396,8 @@ def create_app(dsn: str | None = None, *, demo: bool | None = None, secure_cooki
         with app.state.pool.connection() as conn:
             workspace = workspace_for(request, conn)
             user = require_account(request, conn, workspace, "manager")
-            if not lock_equipment(conn, workspace, identifier):
+            gear = lock_equipment(conn, workspace, identifier).get(identifier)
+            if not gear:
                 raise problem(404, "equipment_missing", "장비를 찾을 수 없습니다.")
             row = conn.execute(
                 """UPDATE maintenance_windows SET cancelled_at=clock_timestamp(), cancelled_by=%s
@@ -397,6 +407,102 @@ def create_app(dsn: str | None = None, *, demo: bool | None = None, secure_cooki
             ).fetchone()
             if not row:
                 raise problem(409, "maintenance_closed", "이미 종료되었거나 취소된 점검입니다.")
+            advance_waitlist(conn, workspace, gear, schedule.now_kst())
+            return row
+
+    @app.get("/api/waitlist")
+    def waitlist(request: Request):
+        with app.state.pool.connection() as conn:
+            workspace = workspace_for(request, conn)
+            user = require_account(request, conn, workspace, "student")
+            return {"entries": entries_for(conn, workspace, user["id"])}
+
+    @app.post("/api/waitlist", status_code=201)
+    def waitlist_join(body: Booking, request: Request):
+        with app.state.pool.connection() as conn:
+            workspace = workspace_for(request, conn)
+            user = require_account(request, conn, workspace, "student")
+            gear = lock_equipment(conn, workspace, body.equipment_id).get(body.equipment_id)
+            if not gear:
+                raise problem(404, "equipment_missing", "장비를 찾을 수 없습니다.")
+            validate_booking_window(body)
+            now = schedule.now_kst()
+            if body.starts_at <= now:
+                raise problem(409, "waitlist_started", "시작 시각이 지난 시간에는 대기 신청할 수 없습니다.")
+            release_no_shows(conn, workspace, gear["id"])
+            advance_waitlist(conn, workspace, gear, now)
+            return join_waitlist(conn, workspace, user["id"], gear, body.starts_at, body.ends_at, now)
+
+    @app.post("/api/waitlist/{identifier}/cancel")
+    def waitlist_cancel(identifier: int, request: Request):
+        with app.state.pool.connection() as conn:
+            workspace = workspace_for(request, conn)
+            user = require_account(request, conn, workspace, "student")
+            entry = entry_for(conn, workspace, user["id"], identifier)
+            gear = lock_equipment(conn, workspace, entry["equipment_id"]).get(entry["equipment_id"])
+            cancelled = conn.execute(
+                """UPDATE waitlist_entries SET status='cancelled', offer_until=NULL
+                   WHERE id=%s AND status IN ('waiting','offered') RETURNING id""", (identifier,),
+            ).fetchone()
+            if cancelled is None:
+                raise problem(409, "waitlist_closed", "이미 종료된 대기 신청입니다.")
+            advance_waitlist(conn, workspace, gear, schedule.now_kst())
+            return entry_for(conn, workspace, user["id"], identifier)
+
+    @app.post("/api/waitlist/{identifier}/claim")
+    def waitlist_claim(identifier: int, request: Request):
+        try:
+            with app.state.pool.connection() as conn:
+                workspace = workspace_for(request, conn)
+                user = require_account(request, conn, workspace, "student")
+                entry = entry_for(conn, workspace, user["id"], identifier)
+                gear = lock_equipment(conn, workspace, entry["equipment_id"]).get(entry["equipment_id"])
+                now = schedule.now_kst()
+                release_no_shows(conn, workspace, gear["id"])
+                advance_waitlist(conn, workspace, gear, now)
+                entry = entry_for(conn, workspace, user["id"], identifier)
+                if entry["status"] == "claimed":
+                    return {"id": entry["reservation_id"], "status": "reserved"}
+                if entry["status"] == "offered":
+                    booking = conn.execute(
+                        """INSERT INTO reservations (workspace_id, equipment_id, account_id, schedule)
+                           SELECT workspace_id, equipment_id, account_id, schedule FROM waitlist_entries WHERE id=%s
+                           RETURNING id,status""", (identifier,),
+                    ).fetchone()
+                    add_event(conn, booking["id"], user["id"], "reserved", "대기 신청에서 예약을 확정했습니다.")
+                    conn.execute(
+                        """UPDATE waitlist_entries SET status='claimed', offer_until=NULL, reservation_id=%s
+                           WHERE id=%s""", (booking["id"], identifier),
+                    )
+                    return booking
+            raise problem(409, "offer_closed", "지금 확정할 수 있는 제안이 없습니다. 대기 신청을 확인하세요.")
+        except errors.ExclusionViolation as exc:
+            raise problem(409, "slot_conflict", "이미 예약된 시간입니다. 대기 신청을 다시 확인하세요.") from exc
+
+    @app.get("/api/notifications")
+    def notifications(request: Request):
+        with app.state.pool.connection() as conn:
+            workspace = workspace_for(request, conn)
+            user = require_account(request, conn, workspace)
+            rows = conn.execute(
+                """SELECT id, kind, equipment_name, starts_at, created_at, read_at, waitlist_id, reservation_id
+                   FROM notifications WHERE workspace_id=%s AND account_id=%s
+                   ORDER BY id DESC LIMIT 50""", (workspace, user["id"]),
+            ).fetchall()
+            return {"notifications": rows}
+
+    @app.post("/api/notifications/{identifier}/read")
+    def notification_read(identifier: int, request: Request):
+        with app.state.pool.connection() as conn:
+            workspace = workspace_for(request, conn)
+            user = require_account(request, conn, workspace)
+            row = conn.execute(
+                """UPDATE notifications SET read_at=coalesce(read_at, clock_timestamp())
+                   WHERE workspace_id=%s AND account_id=%s AND id=%s RETURNING id, read_at""",
+                (workspace, user["id"], identifier),
+            ).fetchone()
+            if row is None:
+                raise problem(404, "notification_missing", "알림을 찾을 수 없습니다.")
             return row
 
     @app.get("/api/reservations")
@@ -452,9 +558,12 @@ def create_app(dsn: str | None = None, *, demo: bool | None = None, secure_cooki
                     raise problem(404, "equipment_missing", "장비를 찾을 수 없습니다.")
                 if not valid_window(body.starts_at, body.ends_at):
                     raise problem(409, "booking_window", "예약 시작 시각이 지났습니다. 다른 시간을 골라 주세요.")
+                now = schedule.now_kst()
                 ensure_gear_available(conn, workspace, gear, body.starts_at, body.ends_at)
-                ensure_returned_for_nearby_slot(conn, workspace, gear["id"], body.starts_at, schedule.now_kst())
+                ensure_returned_for_nearby_slot(conn, workspace, gear["id"], body.starts_at, now)
                 release_no_shows(conn, workspace, body.equipment_id)
+                advance_waitlist(conn, workspace, gear, now)
+                ensure_no_hold(conn, gear["id"], body.starts_at, body.ends_at, now)
                 booking = conn.execute(
                     """INSERT INTO reservations (workspace_id, equipment_id, account_id, schedule)
                        VALUES (%s,%s,%s,tstzrange(%s,%s,'[)')) RETURNING id,status""",
@@ -505,6 +614,8 @@ def create_app(dsn: str | None = None, *, demo: bool | None = None, secure_cooki
                 ensure_gear_available(conn, workspace, gear, body.starts_at, body.ends_at)
                 ensure_returned_for_nearby_slot(conn, workspace, gear["id"], body.starts_at, now)
                 release_no_shows(conn, workspace, gear["id"], ignore=identifier)
+                advance_waitlist(conn, workspace, gear, now)
+                ensure_no_hold(conn, gear["id"], body.starts_at, body.ends_at, now)
                 conn.execute(
                     "UPDATE reservations SET schedule=tstzrange(%s,%s,'[)') WHERE id=%s",
                     (body.starts_at, body.ends_at, identifier),
@@ -512,6 +623,7 @@ def create_app(dsn: str | None = None, *, demo: bool | None = None, secure_cooki
                 previous = format_period(row["starts_at"], row["ends_at"])
                 selected = format_period(body.starts_at, body.ends_at)
                 add_event(conn, identifier, user["id"], "rescheduled", previous + " → " + selected)
+                advance_waitlist(conn, workspace, gear, now)
                 return result
         except errors.ExclusionViolation as exc:
             raise problem(409, "slot_conflict", "이미 예약된 시간입니다. 다른 시간을 골라 주세요.") from exc
@@ -545,9 +657,12 @@ def create_app(dsn: str | None = None, *, demo: bool | None = None, secure_cooki
                 if row["starts_at"] <= now + HOUR and active_loan(conn, workspace, gear["id"]):
                     raise problem(409, "equipment_still_on_loan", "선택한 장비의 이전 대여가 반납되지 않았습니다.")
                 release_no_shows(conn, workspace, gear["id"])
+                advance_waitlist(conn, workspace, gear, now)
+                ensure_no_hold(conn, gear["id"], row["starts_at"], row["ends_at"], now)
                 conn.execute("UPDATE reservations SET equipment_id=%s WHERE id=%s", (gear["id"], identifier))
                 add_event(conn, identifier, user["id"], "reassigned",
                           existing["name"] + " (" + existing["code"] + ") → " + gear["name"] + " (" + gear["code"] + ")")
+                advance_waitlist(conn, workspace, existing, now)
                 return {"id": identifier, "equipment_id": gear["id"]}
         except errors.ExclusionViolation as exc:
             raise problem(409, "slot_conflict", "선택한 대체 장비가 이미 예약됐습니다.") from exc
@@ -601,6 +716,8 @@ def create_app(dsn: str | None = None, *, demo: bool | None = None, secure_cooki
                     )
                     if maintenance:
                         result.update(maintenance_id=maintenance["id"], affected_count=len(maintenance["affected"]))
+                if action != "checkout":
+                    advance_waitlist(conn, workspace, gear, now)
                 return result
         except errors.UniqueViolation as exc:
             raise problem(409, "equipment_still_on_loan", "이전 대여의 반납 처리가 먼저 필요합니다.") from exc

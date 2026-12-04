@@ -1,5 +1,7 @@
 export const HOUR = 3_600_000;
+export const BASE_PATH = process.env.NEXT_PUBLIC_LABSHELF_BASE_PATH ?? '';
 export type Role = 'student' | 'manager';
+export type DemoRole = Role | 'student_peer';
 export type User = { id: number; display_name: string; role: Role };
 export type Session = {
   user: User | null;
@@ -54,12 +56,22 @@ export type ReservationEvent = {
   occurred_at: string; actor: string; note: string | null; inspection: Inspection | null;
 };
 export type Action = 'cancel' | 'checkout' | 'return';
-export type SlotStatus = 'available' | 'reserved' | 'maintenance' | 'awaiting_return' | 'closed';
+export type SlotStatus = 'available' | 'reserved' | 'maintenance' | 'awaiting_return' | 'waitlist_hold' | 'closed';
 export type CalendarDay = { date: string; slots: { starts_at: string; status: SlotStatus }[] };
 export type AffectedBooking = Pick<Reservation, 'id' | 'borrower' | 'status' | 'starts_at' | 'ends_at'>;
 export type MaintenanceWindow = {
   id: number; starts_at: string; ends_at: string; reason: string;
   cancelled_at: string | null; finished: boolean; affected: AffectedBooking[];
+};
+export type WaitlistEntry = {
+  id: number; equipment: string; starts_at: string; ends_at: string;
+  status: 'waiting' | 'offered' | 'claimed' | 'cancelled' | 'expired';
+  offer_until: string | null; reservation_id: number | null;
+};
+export type Notification = {
+  id: number; kind: 'waitlist_offer' | 'pickup_reminder' | 'maintenance_hold';
+  equipment_name: string; starts_at: string; created_at: string; read_at: string | null;
+  waitlist_id: number | null; reservation_id: number | null;
 };
 
 export const statusLabels: Record<ReservationEvent['action'], string> = {
@@ -83,7 +95,7 @@ export class ApiError extends Error {
 export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
   let response: Response;
   try {
-    response = await fetch('/api' + path, {
+    response = await fetch(BASE_PATH + '/api' + path, {
       cache: 'no-store',
       ...options,
       headers: {

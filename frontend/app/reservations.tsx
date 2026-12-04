@@ -1,7 +1,7 @@
 'use client';
 
 import { CalendarCheck, CircleAlert, Clock3, History, PackageCheck, Plus, Wrench } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Action, Equipment, Reservation, ReservationEvent, Session, User, actionLabels, api, blockLabels, categories, dateKey, formatDay, formatTime, messageFor, post, statusLabels } from './client';
 import { BookingDialog, Modal, RegisterDialog } from './dialogs';
 import { AccessoriesDialog, InspectionDialog } from './inspection-dialogs';
@@ -75,8 +75,8 @@ function CancelDialog({ reservation, close, done }: {
   </Modal>;
 }
 
-export function Reservations({ user, dates, items, updateCatalog, notice, browse }: {
-  user: User; dates: Session['window']; items: Equipment[] | null; updateCatalog: () => void;
+export function Reservations({ user, dates, items, target, updateCatalog, notice, browse }: {
+  user: User; dates: Session['window']; items: Equipment[] | null; target: number | null; updateCatalog: () => void;
   notice: (text: string) => void; browse: () => void;
 }) {
   const [rows, setRows] = useState<Reservation[] | null>(null);
@@ -92,6 +92,7 @@ export function Reservations({ user, dates, items, updateCatalog, notice, browse
   const [maintenance, setMaintenance] = useState<Equipment | null>(null);
   const [replacement, setReplacement] = useState<{ id: number; equipment: string } | null>(null);
   const manager = user.role === 'manager';
+  const targetRow = useRef<HTMLElement>(null);
   useEffect(() => {
     const controller = new AbortController();
     api<{ reservations: Reservation[] }>('/reservations', { signal: controller.signal }).then((data) => {
@@ -115,6 +116,10 @@ export function Reservations({ user, dates, items, updateCatalog, notice, browse
     (filter === 'blocked' && row.blocked_by) || (filter === 'closed' && (
       row.expired || ['returned', 'cancelled', 'no_show', 'unfulfilled'].includes(row.status))) ||
     (filter === row.status && !row.overdue && !row.expired));
+  const hasTarget = shown.some((row) => row.id === target);
+  useEffect(() => {
+    if (hasTarget) targetRow.current?.scrollIntoView({ block: 'nearest' });
+  }, [hasTarget, target]);
   const refresh = () => setVersion((value) => value + 1);
   const actionDone = (text: string) => {
     setAction(null); refresh(); updateCatalog(); notice(text);
@@ -153,7 +158,8 @@ export function Reservations({ user, dates, items, updateCatalog, notice, browse
             const status = badge(row);
             const nextAction = manager ? (row.status === 'checked_out' ? 'return' : row.can_checkout ? 'checkout' : null)
               : row.status === 'reserved' && !row.expired ? 'cancel' : null;
-            return <article className="reservation-row" key={row.id} aria-label={row.equipment + ' 예약'}>
+            return <article className={'reservation-row' + (row.id === target ? ' targeted-row' : '')}
+              key={row.id} ref={row.id === target ? targetRow : undefined} aria-label={row.equipment + ' 예약'}>
               <div><span className="code">{row.code}</span><h3>{row.equipment}</h3>
                 <p>{formatDay(row.starts_at)} · {formatTime(row.starts_at)}–{formatTime(row.ends_at)}{manager ? ' · ' + row.borrower : ''}</p>
                 {row.blocked_by && <p className="pickup-reason">{blockLabels[row.blocked_by]}</p>}
