@@ -2,6 +2,7 @@
 
 import { CalendarCheck, CircleAlert, Clock3, History, PackageCheck, Plus, Wrench } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { AutomationStatus } from './automation-status';
 import { Action, Equipment, Reservation, ReservationEvent, Session, User, actionLabels, api, blockLabels, categories, dateKey, formatDay, formatTime, messageFor, post, statusLabels } from './client';
 import { BookingDialog, Modal, RegisterDialog } from './dialogs';
 import { AccessoriesDialog, InspectionDialog } from './inspection-dialogs';
@@ -132,6 +133,7 @@ export function Reservations({ user, dates, items, target, updateCatalog, notice
         <h1 id="management-title">{manager ? '장비 운영 관리' : '내 예약'}</h1>
         <p>{manager ? '예약된 장비의 인수·반납과 연체를 관리합니다.' : '예약한 장비와 인수·반납 내역을 확인합니다.'}</p>
       </header>
+      {manager && <AutomationStatus />}
       {manager && <div className="management-tabs" aria-label="관리 메뉴">
         <button className="filter-button" aria-pressed={view === 'loans'} onClick={() => setView('loans')}>예약·반납</button>
         <button className="filter-button" aria-pressed={view === 'equipment'} onClick={() => setView('equipment')}>장비 관리</button>

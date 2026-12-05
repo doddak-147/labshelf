@@ -197,3 +197,14 @@ test('offers a cancelled slot to a waiting student who opens the alert and confi
   await offer.getByRole('button', { name: '예약 확정' }).click();
   await expect(page.getByRole('article', { name: camera + ' 예약' }).getByText('예약 완료', { exact: true })).toBeVisible();
 });
+
+test('shows the live automation heartbeat to the manager', async ({ page, baseURL }) => {
+  const health = await page.request.get(new URL('./api/health/automation', baseURL).toString());
+  expect(health.status()).toBe(200);
+  expect(await health.json()).toMatchObject({ status: 'ok', last_success_at: expect.any(String) });
+  await openCatalogue(page);
+  await page.getByRole('button', { name: '운영 관리', exact: true }).click();
+  const panel = page.getByRole('region', { name: '자동 처리 상태' });
+  await expect(panel.getByText('정상', { exact: true })).toBeVisible();
+  await expect(panel.locator('time')).toHaveAttribute('datetime', /T.*(?:Z|\+00:00)$/);
+});

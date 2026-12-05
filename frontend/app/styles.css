@@ -138,6 +138,12 @@ svg { flex-shrink: 0; }
 }
 .guide-panel strong { color: var(--accent-deep); }
 .guide-panel p { margin: 3px 0 0; color: var(--ink); font-size: 14px; }
+.automation-panel {
+  display: flex; align-items: center; gap: 7px 13px; flex-wrap: wrap;
+  padding: 9px 12px; margin-bottom: 12px; background: var(--paper); border: 1px solid var(--line); border-radius: 8px;
+}
+.automation-title { display: flex; align-items: center; gap: 7px; color: var(--accent-deep); font-size: 14px; }
+.automation-panel p { margin: 0; }
 .button.destructive { background: var(--red); color: #fff; }
 .button.compact { min-height: 36px; padding: 5px 12px; }
 .button:disabled { opacity: .58; }

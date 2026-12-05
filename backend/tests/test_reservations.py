@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from psycopg import connect, sql
 import pytest
 
-from app import schedule
+from app import automation, operations, schedule
 from app.api import create_app
 from app.auth import password_hash
 from app.operations import release_no_shows, review_pending_loans
@@ -56,6 +56,69 @@ def reservation(equipment_id, hour=10, duration=1):
 
 def workspace_id(conn, account):
     return conn.execute("SELECT workspace_id FROM accounts WHERE id=%s", (account["id"],)).fetchone()[0]
+
+
+def test_automation_health_detects_failure_and_stale_cycles_without_changing_api_health(service, monkeypatch):
+    client, _ = service
+    endpoint = "/api/health/automation"
+
+    disabled = client.get(endpoint)
+    assert disabled.status_code == 503 and disabled.json()["status"] == "disabled"
+    health = automation.AutomationHealth(enabled=True)
+    monkeypatch.setattr(client.app.state, "automation", health)
+    tick = 100
+    monkeypatch.setattr(automation, "monotonic", lambda: tick)
+
+    starting = client.get(endpoint)
+    assert starting.status_code == 503
+    assert starting.json()["status"] == "starting" and starting.json()["last_success_at"] is None
+    health.record_success()
+    fresh = client.get(endpoint)
+    assert fresh.status_code == 200 and fresh.json()["status"] == "ok"
+    completed_at = fresh.json()["last_success_at"]
+    assert completed_at
+
+    health.record_failure()
+    failed = client.get(endpoint)
+    assert failed.status_code == 503 and failed.json()["status"] == "failed"
+    assert failed.json()["last_success_at"] == completed_at
+    assert failed.json()["consecutive_failures"] == 1
+    assert client.get("/api/health").status_code == 200
+
+    tick += 20
+    health.record_success()
+    recovered = client.get(endpoint)
+    assert recovered.status_code == 200 and recovered.json()["consecutive_failures"] == 0
+    tick += automation.STALE_AFTER_SECONDS
+    stale = client.get(endpoint)
+    assert stale.status_code == 503 and stale.json()["status"] == "stale"
+    assert stale.json()["last_success_at"] == recovered.json()["last_success_at"]
+
+
+def test_housekeeping_reports_a_failed_cycle_and_then_recovers(service, monkeypatch):
+    client, _ = service
+    health = automation.AutomationHealth(enabled=True)
+    outcomes = []
+    review = operations.review_pending_loans
+
+    class TwoCycles:
+        def is_set(self):
+            return len(outcomes) == 2
+
+        def wait(self, interval):
+            assert interval == automation.CHECK_INTERVAL_SECONDS
+            outcomes.append(health.snapshot())
+
+    def review_after_cleanup(pool, stop):
+        if not outcomes:
+            raise RuntimeError("Test failure during the waitlist scan")
+        review(pool, stop)
+
+    monkeypatch.setattr(operations, "review_pending_loans", review_after_cleanup)
+    operations.housekeeping(client.app.state.pool, TwoCycles(), health)
+    assert [outcome["status"] for outcome in outcomes] == ["failed", "ok"]
+    assert outcomes[0]["last_success_at"] is None
+    assert outcomes[1]["last_success_at"]
 
 
 def test_twenty_overlapping_requests_confirm_exactly_one_reservation(service):

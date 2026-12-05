@@ -13,6 +13,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstrai
 
 from . import schedule
 from .auth import COOKIE, account_for, create_session, discard_session, dummy_hash, password_hash, problem, require_account, workspace_for
+from .automation import AutomationHealth
 from .db import DEMO_ACCOUNTS, DEMO_PEER, add_event, initialize, new_pool
 from .notifications import notify_maintenance
 from .operations import (
@@ -216,8 +217,10 @@ def create_app(dsn: str | None = None, *, demo: bool | None = None, secure_cooki
             with pool.connection() as conn:
                 initialize(conn)
             app.state.pool = pool
+            app.state.automation = AutomationHealth(maintenance_worker)
             if maintenance_worker:
-                worker = Thread(target=housekeeping, args=(pool, stop), name="labshelf-housekeeping", daemon=True)
+                worker = Thread(target=housekeeping, args=(pool, stop, app.state.automation),
+                                name="labshelf-housekeeping", daemon=True)
                 worker.start()
             yield
         finally:
@@ -226,7 +229,7 @@ def create_app(dsn: str | None = None, *, demo: bool | None = None, secure_cooki
                 await to_thread(worker.join, 4)
             pool.close()
 
-    app = FastAPI(title="LabShelf API", version="0.4.0", lifespan=lifespan,
+    app = FastAPI(title="LabShelf API", version="0.5.0", lifespan=lifespan,
                   telemetry={"tracing": False, "metrics": False, "logs": False})
     app.state.secure_cookie = secure_cookie
     app.state.cookie_path = os.getenv("APP_COOKIE_PATH", "/").rstrip("/") or "/"
@@ -249,6 +252,13 @@ def create_app(dsn: str | None = None, *, demo: bool | None = None, secure_cooki
         with app.state.pool.connection() as conn:
             conn.execute("SELECT 1")
         return {"status": "ok", "version": app.version}
+
+    @app.get("/api/health/automation", responses={503: {"description": "Automation unavailable"}})
+    def automation_health(response: Response):
+        report = app.state.automation.snapshot()
+        if report["status"] != "ok":
+            response.status_code = 503
+        return report
 
     @app.get("/api/session")
     def account(request: Request, response: Response):

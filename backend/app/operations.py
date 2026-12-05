@@ -4,6 +4,7 @@ from threading import Event
 
 from . import schedule
 from .auth import problem
+from .automation import CHECK_INTERVAL_SECONDS, AutomationHealth
 from .notifications import notify_upcoming_pickups
 from .schedule import HOUR, HORIZON, PICKUP_GRACE, RETURN_WAIT_WINDOW, calendar_starts, opening, today
 from .waitlist import advance_waitlist
@@ -49,7 +50,7 @@ def release_no_shows(conn, workspace=None, equipment=None, *, ignore=None, limit
     return result.rowcount
 
 
-def housekeeping(pool, stop: Event):
+def housekeeping(pool, stop: Event, health: AutomationHealth):
     while not stop.is_set():
         try:
             with pool.connection() as conn:
@@ -61,9 +62,12 @@ def housekeeping(pool, stop: Event):
                 conn.execute("DELETE FROM sessions WHERE expires_at<=CURRENT_TIMESTAMP")
                 release_no_shows(conn)
             review_pending_loans(pool, stop)
+            if not stop.is_set():
+                health.record_success()
         except Exception:
+            health.record_failure()
             LOG.exception("LabShelf could not finish maintenance.")
-        stop.wait(20)
+        stop.wait(CHECK_INTERVAL_SECONDS)
 
 
 def review_pending_loans(pool, stop):
