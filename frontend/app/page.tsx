@@ -3,7 +3,7 @@
 import { CalendarClock, CalendarDays, ChevronDown, Clock3, DoorOpen, LibraryBig, PackageSearch, RotateCcw, Settings2, UserRound } from 'lucide-react';
 import { CSSProperties, useEffect, useRef, useState } from 'react';
 import { Catalog } from './catalog';
-import { ApiError, BASE_PATH, DemoRole, Equipment, Session, User, api, messageFor, post } from './client';
+import { ApiError, BASE_PATH, DemoRole, Equipment, Session, User, addDays, api, dateKey, formatTime, messageFor, post } from './client';
 import { BookingDialog, Modal, SignIn } from './dialogs';
 import { CalendarDialog } from './operations-dialogs';
 import { Reservations } from './reservations';
@@ -11,6 +11,14 @@ import { NotificationMenu, WaitlistJoin, WaitlistView } from './waitlist';
 
 type Page = 'catalog' | 'mine' | 'operations' | 'waitlist';
 type GearSelection = { item: Equipment; day: string; start?: string; intent?: 'waitlist' };
+type Guide = { step: 'join' | 'cancel' | 'claim' | 'done'; camera: Equipment; day: string; entryId: number | null };
+
+const guideText = {
+  join: '학생 B로 미러리스 카메라의 14시 일정에 대기 신청하세요.',
+  cancel: '학생 A의 내 예약에서 미러리스 카메라 예약을 취소하세요.',
+  claim: '학생 B의 빈자리 알림을 눌러 예약을 확정하세요.',
+  done: '빈자리가 대기 학생에게 넘어가 새 예약이 확정됐습니다.',
+};
 
 export default function Home() {
   const [info, setInfo] = useState<Session | null>(null);
@@ -23,6 +31,10 @@ export default function Home() {
   const [roleBusy, setRoleBusy] = useState(false);
   const [selection, setSelection] = useState<GearSelection | null>(null);
   const [calendar, setCalendar] = useState<Equipment | null>(null);
+  const [guide, setGuide] = useState<Guide | null>(null);
+  const [guideIntro, setGuideIntro] = useState(false);
+  const [guideError, setGuideError] = useState('');
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [resetDialog, setResetDialog] = useState(false);
   const [resetError, setResetError] = useState('');
   const [notice, setNotice] = useState('');
@@ -78,30 +90,32 @@ export default function Home() {
     afterSignIn.current = next;
     setSignIn(true);
   }
-  function onSignedIn(user: User) {
+  function onSignedIn(user: User, destination?: Page) {
     setInfo((current) => current && { ...current, user });
     setSignIn(false);
     if (pendingGear.current && user.role === 'student') setSelection(pendingGear.current);
     pendingGear.current = null;
-    const desired = afterSignIn.current;
+    const desired = destination ?? afterSignIn.current;
     goto(user.role === 'manager' ? 'operations' : desired === 'operations' ? 'mine' : desired);
     afterSignIn.current = 'catalog';
   }
-  async function switchRole(role: DemoRole) {
-    if (roleBusy) return;
+  async function switchRole(role: DemoRole, destination?: Page) {
+    if (roleBusy) return false;
     if (me?.role === 'manager' && role === 'manager') {
       roleMenu.current?.removeAttribute('open');
       goto('operations');
-      return;
+      return true;
     }
     setRoleBusy(true);
     setNotice('');
     try {
       const { user } = await api<{ user: User }>('/session/demo', post({ role }));
-      onSignedIn(user);
+      onSignedIn(user, destination);
       roleMenu.current?.removeAttribute('open');
+      return true;
     } catch (error) {
       setNotice(messageFor(error));
+      return false;
     } finally {
       setRoleBusy(false);
     }
@@ -111,6 +125,8 @@ export default function Home() {
     try {
       await api('/session', { method: 'DELETE' });
       setInfo((current) => current && { ...current, user: null });
+      setGuide(null);
+      setNotificationsOpen(false);
       roleMenu.current?.removeAttribute('open');
       setNotice('로그아웃했습니다.');
       goto('catalog');
@@ -129,6 +145,8 @@ export default function Home() {
       setItems(null);
       setInfo(demo);
       setDate(demo.window.suggested);
+      setGuide(null);
+      setNotificationsOpen(false);
       setResetDialog(false);
       roleMenu.current?.removeAttribute('open');
       setNotice('이 브라우저의 데모를 새로 시작했습니다.');
@@ -137,6 +155,44 @@ export default function Home() {
     } finally {
       setRoleBusy(false);
     }
+  }
+  async function startGuide() {
+    if (roleBusy) return;
+    setRoleBusy(true);
+    setGuideError('');
+    setNotice('');
+    try {
+      const demo = await api<Session>('/session/demo/reset', post({ role: 'student_peer' }));
+      const day = addDays(demo.window.today, 1);
+      setInfo(demo);
+      setDate(day);
+      setItems(null);
+      setGuide(null);
+      const result = await api<{ equipment: Equipment[] }>('/equipment?day=' + day);
+      const camera = result.equipment.find((item) => item.code === 'CM-001');
+      if (!camera) throw new ApiError('체험용 카메라를 찾을 수 없습니다.');
+      setItems(result.equipment);
+      setNotificationsOpen(false);
+      setGuide({ step: 'join', camera, day, entryId: null });
+      setGuideIntro(false);
+      goto('catalog');
+      setCalendar(camera);
+    } catch (error) {
+      setGuideError(messageFor(error));
+    } finally {
+      setRoleBusy(false);
+    }
+  }
+  async function guideNext() {
+    if (!guide) return;
+    if (guide.step === 'join') {
+      if (await switchRole('student_peer', 'catalog')) {
+        setDate(guide.day);
+        setCalendar(guide.camera);
+      }
+    }
+    if (guide.step === 'cancel') await switchRole('student', 'mine');
+    if (guide.step === 'claim' && await switchRole('student_peer', 'waitlist')) setNotificationsOpen(true);
   }
   function navigate(next: Page) {
     if ((next === 'mine' || next === 'waitlist') && me?.role !== 'student') {
@@ -195,7 +251,7 @@ export default function Home() {
         <header className="topbar">
           <div className="topbar-title"><span className="topbar-mobile-icon"><LibraryBig size={20} /></span>{navItems.find((item) => item.key === page)?.label ?? '장비 찾기'}</div>
           <div className="topbar-actions">
-          {me && <NotificationMenu key={me.id} go={(item) => {
+          {me && <NotificationMenu key={me.id} open={notificationsOpen} setOpen={setNotificationsOpen} go={(item) => {
             if (item.kind === 'waitlist_offer') goto('waitlist', item.waitlist_id);
             else goto(me.role === 'manager' ? 'operations' : 'mine', item.reservation_id);
           }} />}
@@ -219,14 +275,36 @@ export default function Home() {
           {notice && <div className="notice" role="status">
             <span>{notice}</span><button type="button" aria-label="안내 닫기" onClick={() => setNotice('')}>닫기</button>
           </div>}
+          {guide && <section className="guide-panel" aria-label="대기열 체험 안내">
+            <div role="status">
+              <strong>{guide.step === 'done' ? '대기열 체험 완료' : '대기열 체험'}</strong>
+              <p>{guideText[guide.step]}</p>
+            </div>
+            <div className="row-actions">
+              {guide.step !== 'done' && <button className="button primary compact" disabled={roleBusy} onClick={() => void guideNext()}>
+                {guide.step === 'join' ? '카메라 일정 열기' : guide.step === 'cancel' ? '학생 A 예약 열기' : '학생 B 알림 열기'}
+              </button>}
+              <button className="button secondary compact" onClick={() => setGuide(null)}>
+                {guide.step === 'done' ? '닫기' : '체험 안내 닫기'}
+              </button>
+            </div>
+          </section>}
           {page === 'catalog' ? <Catalog items={items} date={date} window={info?.window} setDate={(day) => {
             setItems(null); setDate(day);
-          }} book={book} viewCalendar={setCalendar} error={problem} retry={retryCatalog} />
+          }} book={book} viewCalendar={setCalendar} error={problem} retry={retryCatalog}
+            guidedDemo={info?.demo_enabled ? () => { setGuideError(''); setGuideIntro(true); } : undefined} />
             : page === 'waitlist' && me?.role === 'student'
               ? <WaitlistView key={me.id} target={target} browse={() => goto('catalog')} updated={refreshCatalog} claimed={(entry, id) => {
+                if (guide?.step === 'claim' && entry.id === guide.entryId) setGuide({ ...guide, step: 'done' });
                 setNotice(entry.equipment + ' 예약이 확정됐습니다.'); refreshCatalog(); goto('mine', id);
               }} />
-              : me && info && <Reservations key={me.id + ':' + page} target={target} user={me} dates={info.window} items={items} updateCatalog={refreshCatalog} notice={setNotice} browse={() => goto('catalog')} />}
+              : me && info && <Reservations key={me.id + ':' + page} target={target} user={me} dates={info.window} items={items}
+                updateCatalog={refreshCatalog} notice={setNotice} browse={() => goto('catalog')} onCancelled={(row) => {
+                  if (guide?.step === 'cancel' && row.equipment_id === guide.camera.id &&
+                    dateKey(row.starts_at) === guide.day && formatTime(row.starts_at) === '14:00') {
+                    setGuide({ ...guide, step: 'claim' });
+                  }
+                }} />}
         </main>
       </div>
       {signIn && <SignIn allowDemo={info?.demo_enabled ?? false} close={() => {
@@ -235,7 +313,11 @@ export default function Home() {
       {calendar && info && <CalendarDialog equipment={calendar} initialDay={date} dates={info.window} close={() => setCalendar(null)} choose={book}
         waitlist={(item, day, start) => book(item, day, start, 'waitlist')} />}
       {selection?.intent === 'waitlist' && selection.start && <WaitlistJoin item={selection.item} start={selection.start}
-        close={() => setSelection(null)} done={() => {
+        close={() => setSelection(null)} done={(entry) => {
+          if (guide?.step === 'join' && selection.item.id === guide.camera.id &&
+            dateKey(entry.starts_at) === guide.day && formatTime(entry.starts_at) === '14:00') {
+            setGuide({ ...guide, step: 'cancel', entryId: entry.id });
+          }
           setSelection(null); setNotice('대기 신청을 등록했습니다.'); goto('waitlist');
         }} />}
       {selection && selection.intent !== 'waitlist' && info && <BookingDialog equipment={selection.item} initialDate={selection.day} initialStart={selection.start}
@@ -248,6 +330,15 @@ export default function Home() {
         <div className="dialog-actions">
           <button className="button secondary" onClick={() => setResetDialog(false)} disabled={roleBusy}>돌아가기</button>
           <button className="button primary" onClick={() => void resetDemo()} disabled={roleBusy}>새 데모 시작</button>
+        </div>
+      </Modal>}
+      {guideIntro && <Modal title="대기열 체험" close={() => { if (!roleBusy) setGuideIntro(false); }}>
+        <p className="muted">새 가상 데모에서 학생 B로 대기를 신청하고, 학생 A의 예약을 취소한 뒤 빈자리를 확정합니다.</p>
+        {guideError && <p className="inline-error" role="alert">{guideError}</p>}
+        <div className="dialog-actions">
+          <button className="button primary" onClick={() => void startGuide()} disabled={roleBusy}>
+            {roleBusy ? '체험 준비 중' : '새 체험 시작'}
+          </button>
         </div>
       </Modal>}
     </div>

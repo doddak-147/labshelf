@@ -20,9 +20,11 @@ export function CalendarDialog({ equipment, initialDay, dates, close, choose, wa
 }) {
   const [day, setDay] = useState(initialDay);
   const [week, setWeek] = useState<{ day: string; days: CalendarDay[] } | null>(null);
+  const [selectedDay, setSelectedDay] = useState(initialDay);
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
   const current = week?.day === day ? week.days : null;
+  const daily = current?.find((entry) => entry.date === selectedDay) ?? current?.[0];
   useEffect(() => {
     const controller = new AbortController();
     api<{ days: CalendarDay[] }>('/equipment/' + equipment.id + '/calendar?day=' + day, {
@@ -44,6 +46,21 @@ export function CalendarDialog({ equipment, initialDay, dates, close, choose, wa
     });
   }
 
+  function slotAction(date: string, slot: CalendarDay['slots'][number]) {
+    const label = slotLabels[slot.status];
+    const css = 'calendar-cell calendar-' + slot.status;
+    const timeLabel = formatDay(date) + ' ' + formatTime(slot.starts_at);
+    if (slot.status === 'available') {
+      return <button type="button" className={css} aria-label={timeLabel + ' 예약 가능'}
+        onClick={() => choose(equipment, date, slot.starts_at)}>{label}</button>;
+    }
+    if ((slot.status === 'reserved' || slot.status === 'waitlist_hold') && Date.parse(slot.starts_at) > Date.now()) {
+      return <button type="button" className={css} aria-label={timeLabel + ' ' + label + ' · 대기 신청'}
+        onClick={() => waitlist(equipment, date, slot.starts_at)}>{label}</button>;
+    }
+    return <span className={css}>{label}</span>;
+  }
+
   return <Modal title="장비 주간 일정" close={close} wide>
     <div className="calendar-head">
       <div><span className="code">{equipment.code}</span><h3>{equipment.name}</h3></div>
@@ -59,27 +76,25 @@ export function CalendarDialog({ equipment, initialDay, dates, close, choose, wa
     <p className="muted tool-description">예약된 시간이나 대기 제안 중인 시간을 눌러 대기 신청할 수 있습니다.</p>
     {error && <div className="inline-error" role="alert">{error} <button className="button secondary compact" onClick={() => { setError(''); setReload((count) => count + 1); }}>다시 불러오기</button></div>}
     {!error && !current && <p role="status" className="muted">주간 일정을 불러오는 중입니다.</p>}
+    {!error && current && daily && <div className="calendar-day-view">
+      <label>날짜
+        <select aria-label="조회할 날짜" value={daily.date} onChange={(event) => setSelectedDay(event.target.value)}>
+          {current.map((entry) => <option key={entry.date} value={entry.date}>{formatDay(entry.date)}</option>)}
+        </select>
+      </label>
+      <ul aria-label="선택한 날짜의 장비 일정">
+        {daily.slots.map((slot) => <li key={slot.starts_at}>
+          <time dateTime={slot.starts_at}>{formatTime(slot.starts_at)}</time>
+          {slotAction(daily.date, slot)}
+        </li>)}
+      </ul>
+    </div>}
     {!error && current && <div className="calendar-scroll" role="region" aria-label="요일과 시간별 장비 일정" tabIndex={0}>
       <table className="calendar-table">
         <thead><tr><th scope="col">시각</th>{current.map((entry) => <th key={entry.date} scope="col">{formatDay(entry.date)}</th>)}</tr></thead>
         <tbody>{current[0].slots.map((slot, index) => <tr key={slot.starts_at}>
           <th scope="row">{formatTime(slot.starts_at)}</th>
-          {current.map((entry) => {
-            const cell = entry.slots[index];
-            const label = slotLabels[cell.status];
-            const timeLabel = formatDay(entry.date) + ' ' + formatTime(cell.starts_at);
-            return <td key={entry.date}>
-              {cell.status === 'available' ? <button
-                type="button" className="calendar-cell calendar-available"
-                aria-label={timeLabel + ' 예약 가능'}
-                onClick={() => choose(equipment, entry.date, cell.starts_at)}>{label}</button>
-                : (cell.status === 'reserved' || cell.status === 'waitlist_hold') && Date.parse(cell.starts_at) > Date.now()
-                  ? <button type="button" className={'calendar-cell calendar-' + cell.status}
-                    aria-label={timeLabel + ' ' + label + ' · 대기 신청'}
-                    onClick={() => waitlist(equipment, entry.date, cell.starts_at)}>{label}</button>
-                : <span className={'calendar-cell calendar-' + cell.status}>{label}</span>}
-            </td>;
-          })}
+          {current.map((entry) => <td key={entry.date}>{slotAction(entry.date, entry.slots[index])}</td>)}
         </tr>)}</tbody>
       </table>
     </div>}

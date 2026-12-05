@@ -13,9 +13,10 @@ export function EquipmentPhoto({ image }: { image: Equipment['image'] }) {
   return <div className={'photo photo-' + image} aria-hidden="true"><span className="sprite" /></div>;
 }
 
-export function Catalog({ items, date, window, setDate, book, viewCalendar, error, retry }: {
+export function Catalog({ items, date, window, setDate, book, viewCalendar, guidedDemo, error, retry }: {
   items: Equipment[] | null; date: string; window: Session['window'] | undefined;
   setDate: (date: string) => void; book: (equipment: Equipment) => void; viewCalendar: (equipment: Equipment) => void;
+  guidedDemo?: () => void;
   error: string; retry: () => void;
 }) {
   const catalog = useRef<HTMLElement>(null);
@@ -30,7 +31,10 @@ export function Catalog({ items, date, window, setDate, book, viewCalendar, erro
         <div className="hero-content">
           <h1>실습 장비를<br />예약하세요.</h1>
           <p>필요한 장비의 이용 가능 시간을 확인하고 예약하세요.</p>
-          <button className="button hero-button" onClick={() => catalog.current?.scrollIntoView({ behavior: 'smooth' })}>장비 찾아보기</button>
+          <div className="hero-actions">
+            <button className="button hero-button" onClick={() => catalog.current?.scrollIntoView({ behavior: 'smooth' })}>장비 찾아보기</button>
+            {guidedDemo && <button className="button hero-guide" onClick={guidedDemo}>대기열 체험</button>}
+          </div>
         </div>
       </section>
       <section className="catalog" ref={catalog} aria-labelledby="catalog-title">

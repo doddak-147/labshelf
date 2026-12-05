@@ -15,7 +15,7 @@ const noticeText: Record<Notification['kind'], string> = {
 };
 
 export function WaitlistJoin({ item, start, close, done }: {
-  item: Equipment; start: string; close: () => void; done: () => void;
+  item: Equipment; start: string; close: () => void; done: (entry: WaitlistEntry) => void;
 }) {
   const [hours, setHours] = useState(1);
   const [busy, setBusy] = useState(false);
@@ -28,10 +28,10 @@ export function WaitlistJoin({ item, start, close, done }: {
     setBusy(true);
     setError('');
     try {
-      await api('/waitlist', post({
+      const entry = await api<WaitlistEntry>('/waitlist', post({
         equipment_id: item.id, starts_at: start, ends_at: new Date(end).toISOString(),
       }));
-      done();
+      done(entry);
     } catch (problem) {
       setError(messageFor(problem));
     } finally {
@@ -139,9 +139,10 @@ export function WaitlistView({ browse, claimed, target, updated }: {
   </section>;
 }
 
-export function NotificationMenu({ go }: { go: (item: Notification) => void }) {
+export function NotificationMenu({ go, open, setOpen }: {
+  go: (item: Notification) => void; open: boolean; setOpen: (open: boolean) => void;
+}) {
   const [items, setItems] = useState<Notification[]>([]);
-  const [open, setOpen] = useState(false);
   const [error, setError] = useState('');
   const [version, setVersion] = useState(0);
   const unread = items.filter((item) => item.read_at === null).length;
@@ -159,7 +160,7 @@ export function NotificationMenu({ go }: { go: (item: Notification) => void }) {
     refresh();
     const interval = window.setInterval(refresh, 15_000);
     return () => { controller.abort(); window.clearInterval(interval); };
-  }, [version]);
+  }, [version, open]);
 
   async function follow(item: Notification) {
     try {
@@ -177,9 +178,8 @@ export function NotificationMenu({ go }: { go: (item: Notification) => void }) {
 
   return <>
     <button className="button secondary compact notification-button" type="button"
-      aria-label={unread ? '알림 ' + unread + '개 읽지 않음' : '알림'} onClick={() => {
-        setOpen(true); setVersion((value) => value + 1);
-      }}><Bell size={18} />{unread > 0 && <span>{unread}</span>}</button>
+      aria-label={unread ? '알림 ' + unread + '개 읽지 않음' : '알림'} onClick={() => setOpen(true)}>
+      <Bell size={18} />{unread > 0 && <span>{unread}</span>}</button>
     {open && <Modal title="알림" close={() => setOpen(false)}>
       {error && <p className="inline-error" role="alert">{error}</p>}
       {!items.length && !error && <p className="muted">도착한 알림이 없습니다.</p>}

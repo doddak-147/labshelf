@@ -75,9 +75,9 @@ function CancelDialog({ reservation, close, done }: {
   </Modal>;
 }
 
-export function Reservations({ user, dates, items, target, updateCatalog, notice, browse }: {
+export function Reservations({ user, dates, items, target, updateCatalog, notice, browse, onCancelled }: {
   user: User; dates: Session['window']; items: Equipment[] | null; target: number | null; updateCatalog: () => void;
-  notice: (text: string) => void; browse: () => void;
+  notice: (text: string) => void; browse: () => void; onCancelled: (reservation: Reservation) => void;
 }) {
   const [rows, setRows] = useState<Reservation[] | null>(null);
   const [error, setError] = useState('');
@@ -194,7 +194,10 @@ export function Reservations({ user, dates, items, target, updateCatalog, notice
       </div>}
       {history && <HistoryDialog reservation={history} close={() => setHistory(null)} />}
       {action && (action.action === 'cancel'
-        ? <CancelDialog reservation={action.reservation} close={() => setAction(null)} done={actionDone} />
+        ? <CancelDialog reservation={action.reservation} close={() => setAction(null)} done={(text) => {
+          onCancelled(action.reservation);
+          actionDone(text);
+        }} />
         : <InspectionDialog reservation={action.reservation} action={action.action} close={() => setAction(null)} done={actionDone} />)}
       {rescheduling && <BookingDialog reservation={rescheduling}
         equipment={{ id: rescheduling.equipment_id, name: rescheduling.equipment, code: rescheduling.code, location: rescheduling.location }}
