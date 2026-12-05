@@ -4,6 +4,10 @@
 
 공개 데모에서 학생과 관리자 역할을 체험할 수 있습니다. 24초 영상에는 대기 신청부터 기존 예약 취소, 빈자리 알림, 예약 확정까지 담았습니다. [공개 데모](https://service-contest-2026-api.duckdns.org/labshelf/) · [시연 영상](https://service-contest-2026-api.duckdns.org/labshelf/labshelf-waitlist-demo.mp4)
 
+[![LabShelf 자동 검증](https://github.com/doddak-147/labshelf/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/doddak-147/labshelf/actions/workflows/ci.yml)
+
+같은 장비와 시간에 20건을 동시에 요청하는 PostgreSQL 테스트에서 1건만 예약을 확정합니다. 브라우저 테스트에서는 취소된 자리가 대기 학생에게 전달되고, 알림에서 예약을 확정하는 전 과정을 검증합니다.
+
 ## 실행
 
 로컬 개발 구성은 Node.js 24, Python 3.13, PostgreSQL 17을 사용합니다. 데모를 시작하려면 Docker Compose를 실행합니다.
