@@ -2,11 +2,11 @@
 
 대학 실습실의 노트북, 태블릿, 촬영 장비를 시간 단위로 예약하고, 장비실에서 인수와 반납을 관리하는 서비스입니다. 예약자는 주간 캘린더와 자신의 처리 이력을 확인하고, 관리자는 미수령·연체·점검으로 발생한 인수 문제를 처리합니다.
 
-[24초 시연 영상](docs/labshelf-waitlist-demo.mp4)에서 대기 신청, 기존 예약 취소, 빈자리 알림, 예약 확정을 볼 수 있습니다.
+공개 데모에서 학생과 관리자 역할을 체험할 수 있습니다. 24초 영상에는 대기 신청부터 기존 예약 취소, 빈자리 알림, 예약 확정까지 담았습니다. [공개 데모](https://service-contest-2026-api.duckdns.org/labshelf/) · [시연 영상](https://service-contest-2026-api.duckdns.org/labshelf/labshelf-waitlist-demo.mp4)
 
 ## 실행
 
-Node.js 24, Python 3.13, PostgreSQL 17을 사용합니다. 데모를 시작하려면 Docker Compose를 실행합니다.
+로컬 개발 구성은 Node.js 24, Python 3.13, PostgreSQL 17을 사용합니다. 데모를 시작하려면 Docker Compose를 실행합니다.
 
 ```sh
 docker compose up --build
@@ -17,6 +17,8 @@ docker compose up --build
 개발에 사용한 Windows PC에서는 프로젝트 폴더에서 `./start-local.ps1`을 실행하고 [로컬 화면](http://127.0.0.1:3210/)을 엽니다. 이 스크립트는 이 PC에서 준비한 PostgreSQL과 설치된 의존성을 재사용하며, 실행 로그는 `.runtime/`에 저장합니다.
 
 서버의 하위 경로에 데모 화면을 올릴 때는 `LABSHELF_STATIC_DEMO=1`과 `NEXT_PUBLIC_LABSHELF_BASE_PATH=/labshelf`를 설정하고 프론트엔드를 빌드합니다. 웹 서버에서 `frontend/out/`을 `/labshelf/`에 연결하고, `/labshelf/api/`를 FastAPI의 `/api/`로 연결합니다. 데모 API는 `DEMO_MODE=true`, `COOKIE_SECURE=true`, `APP_COOKIE_PATH=/labshelf`와 공개 HTTPS 주소의 `APP_ORIGIN`을 사용합니다.
+
+공개 데모는 네이버 클라우드의 Ubuntu에서 Nginx가 미리 빌드된 화면을 제공하고, Python 3.12의 FastAPI와 PostgreSQL 16이 예약을 처리합니다. [데모 API 상태](https://service-contest-2026-api.duckdns.org/labshelf/api/health)
 
 ## 시연 순서
 
